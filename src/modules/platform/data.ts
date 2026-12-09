@@ -1,7 +1,15 @@
 import type {
+  AuditLogEntry,
   EmployerRequirementRecord,
   EnquiryRecord,
+  InterviewRecord,
+  InvoiceRecord,
   JobApplicationRecord,
+  PartnerReferralRecord,
+  PayrollRecord,
+  StaffingAssignmentRecord,
+  SupportTicketRecord,
+  TrainingRegistrationRecord,
   YcsFaqItem,
   YcsIndustry,
   YcsJob,
@@ -572,3 +580,197 @@ export const INITIAL_EMPLOYER_REQUIREMENTS: readonly EmployerRequirementRecord[]
     submittedAt: "2026-12-06T14:20:00Z",
   },
 ];
+
+export const INITIAL_INTERVIEWS: readonly InterviewRecord[] = [
+  {
+    id: "int-seed-1",
+    referenceCode: "YCS-INT-2026-301",
+    applicationId: "app-seed-1",
+    candidateName: "Arjun Mukherjee",
+    jobTitle: "Senior Full-Stack Engineer (TypeScript & Next.js)",
+    employerDisplay: "Eastern Digital Systems Pvt. Ltd.",
+    scheduledAt: "2026-12-12T11:30",
+    mode: "Video Call",
+    locationOrLink: "Verified client video bridge (link shared on invite)",
+    interviewer: "Soumya Sen, Engineering Lead",
+    status: "Scheduled",
+    outcomeNotes: "Technical architecture and Next.js App Router walkthrough.",
+  },
+];
+
+export const INITIAL_ASSIGNMENTS: readonly StaffingAssignmentRecord[] = [
+  {
+    id: "asg-seed-1",
+    referenceCode: "YCS-ASG-2026-501",
+    workerName: "Subhajit Mondal",
+    clientOrganization: "Bengal Precision Components",
+    roleTitle: "Quality Inspection Technician",
+    worksiteCity: "Howrah, West Bengal",
+    employerOfRecordNote:
+      "Client-supervised facility; statutory PF/ESI & supervision governed under signed MSA-2026-BPC.",
+    startDate: "2026-10-01",
+    monthlyGrossInr: 28500,
+    status: "Active",
+  },
+  {
+    id: "asg-seed-2",
+    referenceCode: "YCS-ASG-2026-502",
+    workerName: "Priyanka Halder",
+    clientOrganization: "Eastern Digital Systems Pvt. Ltd.",
+    roleTitle: "Accounts & Compliance Associate",
+    worksiteCity: "Kolkata (Salt Lake Sector V)",
+    employerOfRecordNote:
+      "Fixed-term staffing engagement; client payroll schedule per agreement EDS-2026-04.",
+    startDate: "2026-11-01",
+    monthlyGrossInr: 36000,
+    status: "Active",
+  },
+];
+
+export const INITIAL_PAYROLL_RUNS: readonly PayrollRecord[] = [
+  {
+    id: "pay-seed-1",
+    referenceCode: "YCS-PAY-2026-1201",
+    assignmentId: "asg-seed-1",
+    workerName: "Subhajit Mondal",
+    clientOrganization: "Bengal Precision Components",
+    periodLabel: "December 2026",
+    payableDays: 26,
+    presentDays: 25,
+    grossInr: 27404,
+    deductionsInr: 2150,
+    netPayableInr: 25254,
+    status: "Verified",
+  },
+  {
+    id: "pay-seed-2",
+    referenceCode: "YCS-PAY-2026-1202",
+    assignmentId: "asg-seed-2",
+    workerName: "Priyanka Halder",
+    clientOrganization: "Eastern Digital Systems Pvt. Ltd.",
+    periodLabel: "December 2026",
+    payableDays: 26,
+    presentDays: 26,
+    grossInr: 36000,
+    deductionsInr: 2600,
+    netPayableInr: 33400,
+    status: "Draft",
+  },
+];
+
+export const INITIAL_INVOICES: readonly InvoiceRecord[] = [
+  {
+    id: "inv-seed-1",
+    invoiceNumber: "YCS/2026-27/014",
+    clientOrganization: "Eastern Digital Systems Pvt. Ltd.",
+    serviceDescription: "Specialist Technical Recruitment Mandate & Onboarding Support",
+    subtotalInr: 85000,
+    gstInr: 15300,
+    totalInr: 100300,
+    dueDate: "2026-12-28",
+    paymentReference: "NEFT-HDFC-8841209",
+    status: "Paid",
+    issuedAt: "2026-12-01",
+  },
+  {
+    id: "inv-seed-2",
+    invoiceNumber: "YCS/2026-27/019",
+    clientOrganization: "Bengal Precision Components",
+    serviceDescription: "Managed Staffing & Payroll Preparation (December 2026 Cycle)",
+    subtotalInr: 42000,
+    gstInr: 7560,
+    totalInr: 49560,
+    dueDate: "2027-01-05",
+    paymentReference: "",
+    status: "Issued",
+    issuedAt: "2026-12-08",
+  },
+];
+
+export const INITIAL_SUPPORT_TICKETS: readonly SupportTicketRecord[] = [
+  {
+    id: "sup-seed-1",
+    ticketCode: "YCS-SUP-2026-701",
+    requesterName: "Arjun Mukherjee",
+    requesterEmail: "arjun.m@example.org",
+    requesterRole: "Candidate",
+    category: "Application Support",
+    subject: "Clarification on technical round interview window",
+    message:
+      "Please confirm whether portfolio architecture slides may be shared during the video round.",
+    staffReply:
+      "Confirmed with Eastern Digital Systems panel: concise architecture diagrams are welcome.",
+    status: "Resolved",
+    createdAt: "2026-12-08T12:15:00Z",
+  },
+  {
+    id: "sup-seed-2",
+    ticketCode: "YCS-SUP-2026-702",
+    requesterName: "Debashis Roy",
+    requesterEmail: "hr@bengalprecision.example.org",
+    requesterRole: "Employer",
+    category: "Employer Billing",
+    subject: "Request GST tax invoice copy for December cycle",
+    message: "Kindly share the updated HSNSAC code summary for invoice YCS/2026-27/019.",
+    staffReply: "",
+    status: "Open",
+    createdAt: "2026-12-09T07:10:00Z",
+  },
+];
+
+export const INITIAL_TRAINING_REGISTRATIONS: readonly TrainingRegistrationRecord[] = [
+  {
+    id: "treg-seed-1",
+    referenceCode: "YCS-TRN-2026-601",
+    programmeId: "trn-01",
+    programmeTitle: "Enterprise Accounts, GST & Payroll Readiness",
+    learnerName: "Sreya Sen",
+    learnerEmail: "sreya.sen@example.org",
+    learnerPhone: "+91 98300 00105",
+    city: "Kolkata, West Bengal",
+    status: "Seat Confirmed",
+    submittedAt: "2026-12-08T15:00:00Z",
+  },
+];
+
+export const INITIAL_PARTNERS: readonly PartnerReferralRecord[] = [
+  {
+    id: "prt-seed-1",
+    referenceCode: "YCS-PRT-2026-801",
+    partnerName: "Durgapur Technical Placement Cell",
+    contactEmail: "placement.cell@example.org",
+    region: "Paschim Bardhaman, West Bengal",
+    referredEntity: "Damodar Industrial Works — Shop-floor QA batch",
+    commissionModel: "Fixed Milestone Fee (Post 90-day Retention)",
+    status: "Approved",
+    createdAt: "2026-12-04T11:00:00Z",
+  },
+];
+
+export const INITIAL_AUDIT_LOGS: readonly AuditLogEntry[] = [
+  {
+    id: "aud-seed-1",
+    timestamp: "2026-12-08T10:25:00Z",
+    actorRole: "Admin Governance",
+    action: "INVOICE_ISSUED",
+    targetRef: "YCS/2026-27/019",
+    summary: "Issued GST invoice INR 49,560 to Bengal Precision Components.",
+  },
+  {
+    id: "aud-seed-2",
+    timestamp: "2026-12-07T16:10:00Z",
+    actorRole: "Staff Coordinator",
+    action: "INTERVIEW_SCHEDULED",
+    targetRef: "YCS-INT-2026-301",
+    summary: "Scheduled Video Call interview for Arjun Mukherjee (YCS-APP-2026-412).",
+  },
+  {
+    id: "aud-seed-3",
+    timestamp: "2026-12-06T14:35:00Z",
+    actorRole: "Staff Coordinator",
+    action: "REQUIREMENT_VERIFIED",
+    targetRef: "YCS-REQ-2026-208",
+    summary: "Verified Bengal Precision Components corporate hiring mandate.",
+  },
+];
+

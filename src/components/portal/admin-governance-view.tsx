@@ -1,0 +1,404 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+import type { InvoiceStatus, SupportTicketStatus } from "@/modules/platform/types";
+import { CheckIcon } from "../icons";
+import { useWorkspaceStore } from "../workspace-store-provider";
+import { formatInr, statusTone } from "./portal-helpers";
+
+const INVOICE_STATUSES: readonly InvoiceStatus[] = [
+  "Draft",
+  "Issued",
+  "Paid",
+  "Overdue",
+];
+
+const TICKET_STATUSES: readonly SupportTicketStatus[] = [
+  "Open",
+  "In Progress",
+  "Resolved",
+];
+
+export function AdminGovernanceView() {
+  const {
+    jobs,
+    applications,
+    assignments,
+    payrollRuns,
+    invoices,
+    supportTickets,
+    auditLogs,
+    createClientInvoice,
+    updateClientInvoice,
+    replySupportTicket,
+  } = useWorkspaceStore();
+
+  const [invClient, setInvClient] = useState("Bengal Precision Components");
+  const [invDesc, setInvDesc] = useState(
+    "Recruitment Mandate Milestone & Verification Fee",
+  );
+  const [invSubtotal, setInvSubtotal] = useState("35000");
+  const [payRefDrafts, setPayRefDrafts] = useState<Record<string, string>>({});
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleIssueInvoice = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const res = await createClientInvoice({
+      clientOrganization: invClient,
+      serviceDescription: invDesc,
+      subtotalInr: Number(invSubtotal),
+    });
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    setNotice(
+      `Issued ${res.record.invoiceNumber} (${formatInr(res.record.totalInr)} incl. 18% GST).`,
+    );
+  };
+
+  const handleExportCsv = () => {
+    const rows: string[][] = [
+      ["Timestamp", "Actor Role", "Action", "Target Ref", "Summary"],
+      ...auditLogs.map((entry) => [
+        entry.timestamp,
+        entry.actorRole,
+        entry.action,
+        entry.targetRef,
+        entry.summary.replace(/"/g, '""'),
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((cell) => `"${cell}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `ycs-operational-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const collectedInr = invoices
+    .filter((i) => i.status === "Paid")
+    .reduce((acc, i) => acc + i.totalInr, 0);
+  const pendingInr = invoices
+    .filter((i) => i.status === "Issued" || i.status === "Overdue")
+    .reduce((acc, i) => acc + i.totalInr, 0);
+
+  return (
+    <div className="space-y-8">
+      {/* Real Store Governance Metrics */}
+      <div className="grid gap-4 sm:grid-cols-4">
+        <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-4">
+          <p className="text-xs text-[var(--ycs-color-muted)]">Live Vacancies</p>
+          <p className="mt-1 font-mono-tabular text-xl font-semibold text-[var(--ycs-color-primary)]">
+            {jobs.filter((j) => j.status === "Published").length} / {jobs.length}
+          </p>
+        </div>
+        <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-4">
+          <p className="text-xs text-[var(--ycs-color-muted)]">Active Staffing / Payroll</p>
+          <p className="mt-1 font-mono-tabular text-xl font-semibold text-[var(--ycs-color-primary)]">
+            {assignments.length} / {payrollRuns.length}
+          </p>
+        </div>
+        <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-4">
+          <p className="text-xs text-[var(--ycs-color-muted)]">GST Invoices Paid</p>
+          <p className="mt-1 font-mono-tabular text-xl font-semibold text-[var(--ycs-color-success)]">
+            {formatInr(collectedInr)}
+          </p>
+        </div>
+        <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-4">
+          <p className="text-xs text-[var(--ycs-color-muted)]">Receivables Open</p>
+          <p className="mt-1 font-mono-tabular text-xl font-semibold text-[var(--ycs-color-warning)]">
+            {formatInr(pendingInr)}
+          </p>
+        </div>
+      </div>
+
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-success)]/30 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-[var(--ycs-color-success)]"
+        >
+          <CheckIcon className="h-4 w-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-danger)]/30 bg-red-50 px-4 py-2.5 text-xs text-[var(--ycs-color-danger)]"
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Billing & 18% GST Invoices */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6 lg:col-span-4">
+          <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+            Issue Client GST Invoice
+          </h2>
+          <p className="mt-1 text-xs text-[var(--ycs-color-muted)]">
+            Automatically computes 18% GST and issues a numbered INR invoice.
+          </p>
+          <form onSubmit={handleIssueInvoice} className="mt-4 space-y-3 text-xs">
+            <div>
+              <label htmlFor="inv-client" className="block font-semibold text-[var(--ycs-color-primary)]">
+                Client organization
+              </label>
+              <input
+                id="inv-client"
+                type="text"
+                required
+                value={invClient}
+                onChange={(e) => setInvClient(e.target.value)}
+                className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+              />
+            </div>
+            <div>
+              <label htmlFor="inv-desc" className="block font-semibold text-[var(--ycs-color-primary)]">
+                Service description
+              </label>
+              <input
+                id="inv-desc"
+                type="text"
+                required
+                value={invDesc}
+                onChange={(e) => setInvDesc(e.target.value)}
+                className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+              />
+            </div>
+            <div>
+              <label htmlFor="inv-sub" className="block font-semibold text-[var(--ycs-color-primary)]">
+                Subtotal INR (before 18% GST)
+              </label>
+              <input
+                id="inv-sub"
+                type="number"
+                required
+                value={invSubtotal}
+                onChange={(e) => setInvSubtotal(e.target.value)}
+                className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+              />
+            </div>
+            <button
+              type="submit"
+              className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
+            >
+              Issue GST Invoice
+            </button>
+          </form>
+        </section>
+
+        <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white lg:col-span-8">
+          <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+            <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+              Invoices &amp; Payment Reconciliation ({invoices.length})
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] text-[var(--ycs-color-muted)]">
+                  <th className="px-6 py-3 font-semibold">Invoice #</th>
+                  <th className="px-4 py-3 font-semibold">Client</th>
+                  <th className="px-4 py-3 text-right font-semibold">Total INR</th>
+                  <th className="px-4 py-3 font-semibold">Payment Ref</th>
+                  <th className="px-6 py-3 font-semibold">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--ycs-color-border)]">
+                {invoices.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="px-6 py-3 font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                      {inv.invoiceNumber}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="block font-medium text-[var(--ycs-color-primary)]">
+                        {inv.clientOrganization}
+                      </span>
+                      <span className="text-[var(--ycs-color-muted)]">
+                        Due {inv.dueDate}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                      {formatInr(inv.totalInr)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <input
+                        aria-label={`Payment reference for ${inv.invoiceNumber}`}
+                        type="text"
+                        placeholder="NEFT / UTR ref"
+                        value={payRefDrafts[inv.id] ?? inv.paymentReference}
+                        onChange={(e) =>
+                          setPayRefDrafts((prev) => ({
+                            ...prev,
+                            [inv.id]: e.target.value,
+                          }))
+                        }
+                        onBlur={() => {
+                          const val = payRefDrafts[inv.id];
+                          if (val !== undefined && val !== inv.paymentReference) {
+                            void updateClientInvoice(inv.id, { paymentReference: val });
+                          }
+                        }}
+                        className="w-32 rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs"
+                      />
+                    </td>
+                    <td className="px-6 py-3">
+                      <select
+                        aria-label={`Status for ${inv.invoiceNumber}`}
+                        value={inv.status}
+                        onChange={(e) =>
+                          void updateClientInvoice(inv.id, {
+                            status: e.target.value as InvoiceStatus,
+                            paymentReference: payRefDrafts[inv.id] ?? inv.paymentReference,
+                          })
+                        }
+                        className={`rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold ${statusTone(inv.status)}`}
+                      >
+                        {INVOICE_STATUSES.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      {/* Support Helpdesk Resolution Queue */}
+      <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white">
+        <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+          <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+            Support Helpdesk Queue ({supportTickets.length})
+          </h2>
+        </div>
+        <div className="divide-y divide-[var(--ycs-color-border)]">
+          {supportTickets.map((ticket) => (
+            <div key={ticket.id} className="space-y-2 px-6 py-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                  {ticket.ticketCode} · {ticket.requesterName} ({ticket.requesterRole}) · {ticket.category}
+                </p>
+                <select
+                  aria-label={`Ticket status for ${ticket.ticketCode}`}
+                  value={ticket.status}
+                  onChange={(e) =>
+                    void replySupportTicket(ticket.id, {
+                      status: e.target.value as SupportTicketStatus,
+                      staffReply: replyDrafts[ticket.id] ?? ticket.staffReply,
+                    })
+                  }
+                  className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold text-[var(--ycs-color-primary)]"
+                >
+                  {TICKET_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="font-semibold text-[var(--ycs-color-primary)]">
+                {ticket.subject}
+              </p>
+              <p className="text-[var(--ycs-color-muted)]">{ticket.message}</p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  aria-label={`Reply to ${ticket.ticketCode}`}
+                  type="text"
+                  placeholder="Write official coordinator response"
+                  value={replyDrafts[ticket.id] ?? ticket.staffReply}
+                  onChange={(e) =>
+                    setReplyDrafts((prev) => ({
+                      ...prev,
+                      [ticket.id]: e.target.value,
+                    }))
+                  }
+                  className="min-w-[240px] flex-1 rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void replySupportTicket(ticket.id, {
+                      status: "Resolved",
+                      staffReply: replyDrafts[ticket.id] ?? ticket.staffReply,
+                    })
+                  }
+                  className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--ycs-color-primary)] hover:bg-[var(--ycs-color-surface)] whitespace-nowrap"
+                >
+                  Save Reply &amp; Resolve
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Immutable Governance Audit Trail + CSV Export */}
+      <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--ycs-color-border)] px-6 py-4">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+              Immutable Audit Log &amp; Compliance Export ({auditLogs.length} entries · {applications.length} applications tracked)
+            </h2>
+            <p className="text-xs text-[var(--ycs-color-muted)]">
+              Every vacancy publication, interview scheduling, payroll verification, and invoice action is logged.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap shrink-0"
+          >
+            Download Audit CSV
+          </button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] text-[var(--ycs-color-muted)]">
+                <th className="px-6 py-3 font-semibold">Timestamp</th>
+                <th className="px-4 py-3 font-semibold">Actor</th>
+                <th className="px-4 py-3 font-semibold">Action</th>
+                <th className="px-4 py-3 font-semibold">Target</th>
+                <th className="px-6 py-3 font-semibold">Summary</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--ycs-color-border)]">
+              {auditLogs.slice(0, 20).map((entry) => (
+                <tr key={entry.id}>
+                  <td className="px-6 py-2.5 font-mono-tabular text-[var(--ycs-color-muted)]">
+                    {entry.timestamp.slice(0, 19).replace("T", " ")}
+                  </td>
+                  <td className="px-4 py-2.5 font-medium text-[var(--ycs-color-primary)]">
+                    {entry.actorRole}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular text-[var(--ycs-color-primary)]">
+                    {entry.action}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular text-[var(--ycs-color-muted)]">
+                    {entry.targetRef}
+                  </td>
+                  <td className="px-6 py-2.5 text-[var(--ycs-color-text)]">
+                    {entry.summary}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

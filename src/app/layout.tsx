@@ -7,6 +7,7 @@ import {
   Plus_Jakarta_Sans,
 } from "next/font/google";
 import { LocaleProvider } from "@/components/locale-provider";
+import { GoogleMapsRootProvider } from "@/components/maps/google-maps-provider";
 import { WorkspaceStoreProvider } from "@/components/workspace-store-provider";
 import "./globals.css";
 
@@ -71,7 +72,9 @@ export default function RootLayout({
     >
       <body className="min-h-screen bg-[var(--ycs-color-ivory)] text-[var(--ycs-color-text)] antialiased">
         <LocaleProvider>
-          <WorkspaceStoreProvider>{children}</WorkspaceStoreProvider>
+          <GoogleMapsRootProvider>
+            <WorkspaceStoreProvider>{children}</WorkspaceStoreProvider>
+          </GoogleMapsRootProvider>
         </LocaleProvider>
       </body>
     </html>

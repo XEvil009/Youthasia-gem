@@ -163,3 +163,132 @@ export interface EmployerRequirementRecord {
   status: RequirementReviewStatus;
   submittedAt: string;
 }
+
+export type InterviewMode = "Video Call" | "In-Person" | "Phone Screening";
+export type InterviewStatus = "Scheduled" | "Completed" | "Rescheduled" | "Cancelled";
+
+export interface InterviewRecord {
+  id: string;
+  referenceCode: string;
+  applicationId: string;
+  candidateName: string;
+  jobTitle: string;
+  employerDisplay: string;
+  scheduledAt: string;
+  mode: InterviewMode;
+  locationOrLink: string;
+  interviewer: string;
+  status: InterviewStatus;
+  outcomeNotes: string;
+}
+
+export type AssignmentStatus = "Onboarding" | "Active" | "Completed";
+
+export interface StaffingAssignmentRecord {
+  id: string;
+  referenceCode: string;
+  workerName: string;
+  clientOrganization: string;
+  roleTitle: string;
+  worksiteCity: string;
+  employerOfRecordNote: string;
+  startDate: string;
+  monthlyGrossInr: number;
+  status: AssignmentStatus;
+}
+
+export type PayrollStatus = "Draft" | "Verified" | "Approved";
+
+export interface PayrollRecord {
+  id: string;
+  referenceCode: string;
+  assignmentId: string;
+  workerName: string;
+  clientOrganization: string;
+  periodLabel: string;
+  payableDays: number;
+  presentDays: number;
+  grossInr: number;
+  deductionsInr: number;
+  netPayableInr: number;
+  status: PayrollStatus;
+}
+
+export type InvoiceStatus = "Draft" | "Issued" | "Paid" | "Overdue";
+
+export interface InvoiceRecord {
+  id: string;
+  invoiceNumber: string;
+  clientOrganization: string;
+  serviceDescription: string;
+  subtotalInr: number;
+  gstInr: number;
+  totalInr: number;
+  dueDate: string;
+  paymentReference: string;
+  status: InvoiceStatus;
+  issuedAt: string;
+}
+
+export type SupportTicketCategory =
+  | "Account & Verification"
+  | "Application Support"
+  | "Employer Billing"
+  | "Technical Issue";
+
+export type SupportTicketStatus = "Open" | "In Progress" | "Resolved";
+
+export interface SupportTicketRecord {
+  id: string;
+  ticketCode: string;
+  requesterName: string;
+  requesterEmail: string;
+  requesterRole: "Candidate" | "Employer" | "Partner" | "Staff";
+  category: SupportTicketCategory;
+  subject: string;
+  message: string;
+  staffReply: string;
+  status: SupportTicketStatus;
+  createdAt: string;
+}
+
+export type TrainingRegistrationStatus =
+  | "Enquiry Logged"
+  | "Seat Confirmed"
+  | "Completed";
+
+export interface TrainingRegistrationRecord {
+  id: string;
+  referenceCode: string;
+  programmeId: string;
+  programmeTitle: string;
+  learnerName: string;
+  learnerEmail: string;
+  learnerPhone: string;
+  city: string;
+  status: TrainingRegistrationStatus;
+  submittedAt: string;
+}
+
+export type PartnerStatus = "Pending Review" | "Approved" | "Paused";
+
+export interface PartnerReferralRecord {
+  id: string;
+  referenceCode: string;
+  partnerName: string;
+  contactEmail: string;
+  region: string;
+  referredEntity: string;
+  commissionModel: string;
+  status: PartnerStatus;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actorRole: string;
+  action: string;
+  targetRef: string;
+  summary: string;
+}

@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
-import { YCS_JOBS } from "@/modules/platform/data";
 import { formatJobCompensation } from "@/modules/platform/salary";
 import type {
   EmploymentType,
@@ -10,6 +10,7 @@ import type {
   WorkMode,
 } from "@/modules/platform/types";
 import { ArrowRightIcon, BookmarkIcon, SearchIcon } from "./icons";
+import { JobsLocationMap } from "./maps/jobs-location-map";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
 const WORK_MODES: readonly ("All" | WorkMode)[] = [
@@ -37,14 +38,23 @@ const EXPERIENCE_LEVELS: readonly ("All" | ExperienceLevel)[] = [
 ];
 
 export function JobsBoard() {
-  const { savedJobIds, toggleSavedJob, applications } = useWorkspaceStore();
+  const searchParams = useSearchParams();
+  const initialView =
+    searchParams.get("view") === "map" ? "map" : "list";
 
+  const { jobs, savedJobIds, toggleSavedJob, applications } = useWorkspaceStore();
+
+  const [viewModeOverride, setViewModeOverride] = useState<
+    "list" | "map" | null
+  >(null);
   const [keyword, setKeyword] = useState("");
   const [workMode, setWorkMode] = useState<"All" | WorkMode>("All");
   const [employmentType, setEmploymentType] = useState<"All" | EmploymentType>("All");
   const [experienceLevel, setExperienceLevel] = useState<"All" | ExperienceLevel>("All");
   const [savedOnly, setSavedOnly] = useState(false);
   const [sortOrder, setSortOrder] = useState<"newest" | "closing">("newest");
+
+  const activeView = viewModeOverride ?? initialView;
 
   const appliedJobIds = useMemo(
     () =>
@@ -58,7 +68,7 @@ export function JobsBoard() {
 
   const filteredJobs = useMemo(() => {
     const q = keyword.trim().toLowerCase();
-    const list = YCS_JOBS.filter((job) => {
+    const list = jobs.filter((job) => {
       if (job.status !== "Published") return false;
       if (workMode !== "All" && job.workMode !== workMode) return false;
       if (employmentType !== "All" && job.employmentType !== employmentType) return false;
@@ -82,6 +92,7 @@ export function JobsBoard() {
       return b.publishedAt.localeCompare(a.publishedAt);
     });
   }, [
+    jobs,
     keyword,
     workMode,
     employmentType,
@@ -243,25 +254,62 @@ export function JobsBoard() {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <label htmlFor="job-sort" className="text-[var(--ycs-color-muted)]">
-              Sort:
-            </label>
-            <select
-              id="job-sort"
-              value={sortOrder}
-              onChange={(e) => setSortOrder(e.target.value as "newest" | "closing")}
-              className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ycs-color-primary)]"
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="tablist"
+              aria-label="Job results view"
+              className="inline-flex rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-0.5"
             >
-              <option value="newest">Newest published</option>
-              <option value="closing">Closing soonest</option>
-            </select>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === "list"}
+                onClick={() => setViewModeOverride("list")}
+                className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeView === "list"
+                    ? "bg-[var(--ycs-color-primary)] text-white"
+                    : "text-[var(--ycs-color-muted)] hover:text-[var(--ycs-color-primary)]"
+                }`}
+              >
+                List View
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === "map"}
+                onClick={() => setViewModeOverride("map")}
+                className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeView === "map"
+                    ? "bg-[var(--ycs-color-primary)] text-white"
+                    : "text-[var(--ycs-color-muted)] hover:text-[var(--ycs-color-primary)]"
+                }`}
+              >
+                Map &amp; Commute View
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="job-sort" className="text-[var(--ycs-color-muted)]">
+                Sort:
+              </label>
+              <select
+                id="job-sort"
+                value={sortOrder}
+                onChange={(e) => setSortOrder(e.target.value as "newest" | "closing")}
+                className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ycs-color-primary)]"
+              >
+                <option value="newest">Newest published</option>
+                <option value="closing">Closing soonest</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Results List */}
-      {filteredJobs.length === 0 ? (
+      {/* Results List or Map */}
+      {activeView === "map" ? (
+        <JobsLocationMap jobs={filteredJobs} />
+      ) : filteredJobs.length === 0 ? (
         <div className="mt-8 rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-10 text-center">
           <h2 className="font-display text-2xl font-semibold text-[var(--ycs-color-primary)]">
             No matching approved vacancies

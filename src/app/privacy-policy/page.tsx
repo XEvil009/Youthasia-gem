@@ -26,6 +26,18 @@ export default function PrivacyPolicyPage() {
             Candidate CV summaries and contact details are not shared publicly and are disclosed only to verified hiring organizations for roles you explicitly authorize.
           </p>
           <p>
+            Location search, job hub maps, and commute estimators on the platform use Google Maps Platform services. Location queries submitted through map controls are subject to the{" "}
+            <a
+              href="https://policies.google.com/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[var(--ycs-color-primary)] underline underline-offset-4"
+            >
+              Google Privacy Policy
+            </a>
+            . YCS does not retain map coordinates permanently or use mapping data for automated candidate eligibility scoring.
+          </p>
+          <p>
             This policy represents a baseline governance draft pending final legal sign-off prior to full production deployment.
           </p>
         </div>

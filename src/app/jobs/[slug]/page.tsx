@@ -2,16 +2,13 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { JobApplyForm } from "@/components/job-apply-form";
+import { JobSingleLocationMap } from "@/components/maps/job-single-location-map";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import { YCS_JOBS } from "@/modules/platform/data";
 import { formatJobCompensation } from "@/modules/platform/salary";
+import { listJobs } from "@/modules/platform/store";
 
-export function generateStaticParams() {
-  return YCS_JOBS.filter((job) => job.status === "Published").map((job) => ({
-    slug: job.slug,
-  }));
-}
+export const dynamic = "force-dynamic";
 
 export async function generateMetadata({
   params,
@@ -19,7 +16,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const job = YCS_JOBS.find((item) => item.slug === slug);
+  const job = listJobs().find((item) => item.slug === slug);
   if (!job) {
     return { title: "Vacancy Not Found" };
   }
@@ -35,7 +32,9 @@ export default async function JobDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const job = YCS_JOBS.find((item) => item.slug === slug && item.status === "Published");
+  const job = listJobs().find(
+    (item) => item.slug === slug && item.status === "Published",
+  );
 
   if (!job) {
     notFound();
@@ -146,6 +145,8 @@ export default async function JobDetailPage({
                   </section>
                 </div>
               </div>
+
+              <JobSingleLocationMap job={job} />
             </div>
 
             <div className="lg:col-span-5">

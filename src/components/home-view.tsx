@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import {
   YCS_INDUSTRIES,
-  YCS_JOBS,
   YCS_SERVICES,
   YCS_TRAINING_PROGRAMMES,
 } from "@/modules/platform/data";
@@ -14,6 +13,7 @@ import { EnquiryForm } from "./enquiry-form";
 import { FaqAccordion } from "./faq-accordion";
 import { ArrowRightIcon, BookmarkIcon } from "./icons";
 import { useLocale } from "./locale-provider";
+import { OfficeCoverageMap } from "./maps/office-coverage-map";
 import { MediaFrame } from "./media-frame";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
@@ -33,18 +33,18 @@ const LOCALE_OPTIONS: readonly { code: LocaleCode; label: string }[] = [
 
 export function HomeView() {
   const { locale, setLocale, copy } = useLocale();
-  const { savedJobIds, toggleSavedJob } = useWorkspaceStore();
+  const { jobs, savedJobIds, toggleSavedJob } = useWorkspaceStore();
 
   const [workModeFilter, setWorkModeFilter] = useState<"All" | WorkMode>("All");
   const [journeyTab, setJourneyTab] = useState<"candidate" | "employer">("candidate");
 
   const featuredJobs = useMemo(() => {
-    const published = YCS_JOBS.filter((job) => job.status === "Published");
+    const published = jobs.filter((job) => job.status === "Published");
     if (workModeFilter === "All") {
       return published.slice(0, 4);
     }
     return published.filter((job) => job.workMode === workModeFilter);
-  }, [workModeFilter]);
+  }, [jobs, workModeFilter]);
 
   const activeSteps =
     journeyTab === "candidate"
@@ -417,7 +417,14 @@ export function HomeView() {
             </div>
           )}
 
-          <div className="mt-8 flex justify-end">
+          <div className="mt-8 flex flex-wrap items-center justify-end gap-6">
+            <Link
+              href="/jobs?view=map"
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ycs-color-accent-ink)] hover:underline underline-offset-4"
+            >
+              <span>Explore Job Locations on Map</span>
+              <ArrowRightIcon className="h-4 w-4" />
+            </Link>
             <Link
               href="/jobs"
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ycs-color-primary)] hover:underline underline-offset-4"
@@ -643,6 +650,10 @@ export function HomeView() {
                 <FaqAccordion />
               </div>
             </div>
+          </div>
+
+          <div className="mt-14 border-t border-[var(--ycs-color-border)] pt-12">
+            <OfficeCoverageMap />
           </div>
         </div>
       </section>

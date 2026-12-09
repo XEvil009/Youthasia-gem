@@ -8,6 +8,8 @@ import type {
   WorkMode,
 } from "@/modules/platform/types";
 import { CheckIcon } from "./icons";
+import { YcsMapsScope } from "./maps/google-maps-provider";
+import { PlaceLocationInput } from "./maps/place-location-input";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
 const WORK_MODES: readonly WorkMode[] = [
@@ -290,14 +292,21 @@ export function EmployerRequirementForm() {
           <label htmlFor="req-city" className="block text-xs font-semibold text-[var(--ycs-color-primary)]">
             Work city / district <span className="text-[var(--ycs-color-danger)]">*</span>
           </label>
-          <input
-            id="req-city"
-            type="text"
-            required
-            value={locationCity}
-            onChange={(e) => setLocationCity(e.target.value)}
-            className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-2 text-sm text-[var(--ycs-color-text)] focus:border-[var(--ycs-color-primary)] focus:bg-white focus:outline-none"
-          />
+          <div className="mt-1">
+            <YcsMapsScope>
+              <PlaceLocationInput
+                id="req-city"
+                required
+                value={locationCity}
+                onChange={setLocationCity}
+                onPlaceSelect={(place) =>
+                  setLocationCity(place.formattedAddress || place.label)
+                }
+                placeholder="e.g. Salt Lake Sector V, Kolkata"
+                className="w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-2 text-sm text-[var(--ycs-color-text)] focus:border-[var(--ycs-color-primary)] focus:bg-white focus:outline-none"
+              />
+            </YcsMapsScope>
+          </div>
         </div>
         <div>
           <label htmlFor="req-budget" className="block text-xs font-semibold text-[var(--ycs-color-primary)]">

@@ -28,6 +28,27 @@ export default function TermsPage() {
           <p>
             International recruitment remains inactive until formal licensing and jurisdiction-specific legal review are completed.
           </p>
+          <p>
+            Interactive location maps, address suggestions, and commute estimates integrate Google Maps Platform features. By using map and location tools on this platform, you are bound by the{" "}
+            <a
+              href="https://maps.google.com/help/terms_maps/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[var(--ycs-color-primary)] underline underline-offset-4"
+            >
+              Google Maps/Google Earth Additional Terms of Service
+            </a>{" "}
+            and{" "}
+            <a
+              href="https://policies.google.com/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[var(--ycs-color-primary)] underline underline-offset-4"
+            >
+              Google Privacy Policy
+            </a>
+            .
+          </p>
         </div>
       </main>
       <SiteFooter />

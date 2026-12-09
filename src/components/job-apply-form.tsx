@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { CheckIcon } from "./icons";
+import { YcsMapsScope } from "./maps/google-maps-provider";
+import { PlaceLocationInput } from "./maps/place-location-input";
 import { useWorkspaceStore } from "./workspace-store-provider";
 import type { JobApplicationRecord, YcsJob } from "@/modules/platform/types";
 
@@ -213,14 +215,21 @@ export function JobApplyForm({ job }: { job: YcsJob }) {
             >
               Current city <span className="text-[var(--ycs-color-danger)]">*</span>
             </label>
-            <input
-              id="apply-city"
-              type="text"
-              required
-              value={currentLocation}
-              onChange={(e) => setCurrentLocation(e.target.value)}
-              className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-2 text-sm text-[var(--ycs-color-text)] focus:border-[var(--ycs-color-primary)] focus:bg-white focus:outline-none"
-            />
+            <div className="mt-1">
+              <YcsMapsScope>
+                <PlaceLocationInput
+                  id="apply-city"
+                  required
+                  value={currentLocation}
+                  onChange={setCurrentLocation}
+                  onPlaceSelect={(place) =>
+                    setCurrentLocation(place.formattedAddress || place.label)
+                  }
+                  placeholder="e.g. Kolkata, West Bengal"
+                  className="w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-2 text-sm text-[var(--ycs-color-text)] focus:border-[var(--ycs-color-primary)] focus:bg-white focus:outline-none"
+                />
+              </YcsMapsScope>
+            </div>
           </div>
           <div>
             <label
