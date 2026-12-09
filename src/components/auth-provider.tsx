@@ -1,0 +1,357 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
+import type {
+  AccountVerificationState,
+  AuthRole,
+  PublicAuthUser,
+} from "@/lib/auth/session-auth";
+
+export interface AuthSystemStatus {
+  supabaseConfigured: boolean;
+  envPasscodeConfigured: boolean;
+  adminClaimed: boolean;
+  requiresAdminBootstrap: boolean;
+}
+
+export type AuthActionResult =
+  | { ok: true; user: PublicAuthUser; verificationCodePreview?: string }
+  | { ok: false; error: string };
+
+interface AuthContextValue {
+  token: string | null;
+  user: PublicAuthUser | null;
+  systemStatus: AuthSystemStatus | null;
+  isLoading: boolean;
+  verificationCodePreview: string | null;
+  login: (email: string, password: string) => Promise<AuthActionResult>;
+  register: (input: {
+    email: string;
+    fullName: string;
+    password: string;
+    accountType: "candidate" | "employer";
+    organizationName?: string;
+  }) => Promise<AuthActionResult>;
+  bootstrapAdmin: (input: {
+    email: string;
+    fullName: string;
+    password: string;
+  }) => Promise<AuthActionResult>;
+  acceptInvite: (input: {
+    token: string;
+    fullName: string;
+    password: string;
+  }) => Promise<AuthActionResult>;
+  verifyEmail: (code: string) => Promise<AuthActionResult>;
+  logout: () => void;
+  refreshSession: () => Promise<void>;
+  authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export type { AccountVerificationState, AuthRole, PublicAuthUser };
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  // Strictly hold verified Bearer session token in React memory (never persisted to browser storage)
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<PublicAuthUser | null>(null);
+  const [systemStatus, setSystemStatus] = useState<AuthSystemStatus | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [verificationCodePreview, setVerificationCodePreview] = useState<string | null>(
+    null,
+  );
+
+  const authFetch = useCallback(
+    (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      if (token) {
+        headers.set("Authorization", `Bearer ${token}`);
+      }
+      return fetch(input, { ...init, headers });
+    },
+    [token],
+  );
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const headers: HeadersInit = token
+        ? { Authorization: `Bearer ${token}` }
+        : {};
+      const res = await fetch("/api/auth/session", { headers });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        authenticated: boolean;
+        user: PublicAuthUser | null;
+        systemStatus: AuthSystemStatus;
+      };
+      if (data.systemStatus) {
+        setSystemStatus(data.systemStatus);
+      }
+      if (data.authenticated && data.user) {
+        setUser(data.user);
+      } else if (!token) {
+        setUser(null);
+      } else {
+        setToken(null);
+        setUser(null);
+      }
+    } catch {
+      // Preserve offline/loading fallback
+    } finally {
+      setIsLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    let active = true;
+    const hydrate = async () => {
+      try {
+        const headers: HeadersInit = token
+          ? { Authorization: `Bearer ${token}` }
+          : {};
+        const res = await fetch("/api/auth/session", { headers });
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as {
+          authenticated: boolean;
+          user: PublicAuthUser | null;
+          systemStatus: AuthSystemStatus;
+        };
+        if (!active) return;
+        if (data.systemStatus) {
+          setSystemStatus(data.systemStatus);
+        }
+        if (data.authenticated && data.user) {
+          setUser(data.user);
+        } else if (!token) {
+          setUser(null);
+        } else {
+          setToken(null);
+          setUser(null);
+        }
+      } catch {
+        // Preserve offline fallback
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    };
+    void hydrate();
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  const login = useCallback(
+    async (email: string, password: string): Promise<AuthActionResult> => {
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        const data = (await res.json()) as {
+          user?: PublicAuthUser;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.user || !data.token) {
+          return { ok: false, error: data.error ?? "Sign-in failed." };
+        }
+        setToken(data.token);
+        setUser(data.user);
+        setVerificationCodePreview(null);
+        return { ok: true, user: data.user };
+      } catch {
+        return { ok: false, error: "Network error during sign-in." };
+      }
+    },
+    [],
+  );
+
+  const register = useCallback(
+    async (input: {
+      email: string;
+      fullName: string;
+      password: string;
+      accountType: "candidate" | "employer";
+      organizationName?: string;
+    }): Promise<AuthActionResult> => {
+      try {
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        const data = (await res.json()) as {
+          user?: PublicAuthUser;
+          token?: string;
+          verificationCodePreview?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.user || !data.token) {
+          return { ok: false, error: data.error ?? "Registration failed." };
+        }
+        setToken(data.token);
+        setUser(data.user);
+        setVerificationCodePreview(data.verificationCodePreview ?? null);
+        return {
+          ok: true,
+          user: data.user,
+          verificationCodePreview: data.verificationCodePreview,
+        };
+      } catch {
+        return { ok: false, error: "Network error during registration." };
+      }
+    },
+    [],
+  );
+
+  const bootstrapAdmin = useCallback(
+    async (input: {
+      email: string;
+      fullName: string;
+      password: string;
+    }): Promise<AuthActionResult> => {
+      try {
+        const res = await fetch("/api/auth/bootstrap-admin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        const data = (await res.json()) as {
+          user?: PublicAuthUser;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.user || !data.token) {
+          return {
+            ok: false,
+            error: data.error ?? "Unable to claim administrator access.",
+          };
+        }
+        setToken(data.token);
+        setUser(data.user);
+        setVerificationCodePreview(null);
+        setSystemStatus((prev) =>
+          prev
+            ? { ...prev, adminClaimed: true, requiresAdminBootstrap: false }
+            : prev,
+        );
+        return { ok: true, user: data.user };
+      } catch {
+        return {
+          ok: false,
+          error: "Network error while claiming administrator access.",
+        };
+      }
+    },
+    [],
+  );
+
+  const acceptInvite = useCallback(
+    async (input: {
+      token: string;
+      fullName: string;
+      password: string;
+    }): Promise<AuthActionResult> => {
+      try {
+        const res = await fetch("/api/auth/accept-invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        const data = (await res.json()) as {
+          user?: PublicAuthUser;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.user || !data.token) {
+          return {
+            ok: false,
+            error: data.error ?? "Unable to accept staff invitation.",
+          };
+        }
+        setToken(data.token);
+        setUser(data.user);
+        setVerificationCodePreview(null);
+        return { ok: true, user: data.user };
+      } catch {
+        return { ok: false, error: "Network error redeeming invitation." };
+      }
+    },
+    [],
+  );
+
+  const verifyEmail = useCallback(
+    async (code: string): Promise<AuthActionResult> => {
+      try {
+        const res = await authFetch("/api/auth/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+        const data = (await res.json()) as {
+          user?: PublicAuthUser;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.user || !data.token) {
+          return {
+            ok: false,
+            error: data.error ?? "Verification code was not accepted.",
+          };
+        }
+        setToken(data.token);
+        setUser(data.user);
+        setVerificationCodePreview(null);
+        return { ok: true, user: data.user };
+      } catch {
+        return { ok: false, error: "Network error verifying email." };
+      }
+    },
+    [authFetch],
+  );
+
+  const logout = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    setVerificationCodePreview(null);
+  }, []);
+
+  return (
+    <AuthContext.Provider
+      value={{
+        token,
+        user,
+        systemStatus,
+        isLoading,
+        verificationCodePreview,
+        login,
+        register,
+        bootstrapAdmin,
+        acceptInvite,
+        verifyEmail,
+        logout,
+        refreshSession,
+        authFetch,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error("useAuth must be used inside AuthProvider");
+  }
+  return ctx;
+}

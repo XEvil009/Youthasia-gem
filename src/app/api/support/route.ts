@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
 import {
   createSupportTicket,
   listSupportTickets,
@@ -12,11 +13,30 @@ const ALLOWED_STATUSES: readonly SupportTicketStatus[] = [
   "Resolved",
 ];
 
-export async function GET() {
-  return NextResponse.json({ tickets: listSupportTickets() });
+export async function GET(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+
+  const allTickets = listSupportTickets();
+  if (hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json({ tickets: allTickets });
+  }
+
+  return NextResponse.json({
+    tickets: allTickets.filter(
+      (ticket) => ticket.requesterEmail.toLowerCase() === session.email,
+    ),
+  });
 }
 
 export async function POST(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -24,7 +44,22 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const result = createSupportTicket(body);
+  const derivedRole =
+    session.role === "employer"
+      ? "Employer"
+      : session.role === "staff" || session.role === "admin"
+        ? "Staff"
+        : "Candidate";
+
+  const result = createSupportTicket({
+    ...body,
+    requesterEmail: session.email,
+    requesterName:
+      typeof body.requesterName === "string" && body.requesterName.trim()
+        ? body.requesterName
+        : session.fullName,
+    requesterRole: derivedRole,
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -33,6 +68,17 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Only YCS staff or administrators may respond to support tickets." },
+      { status: 403 },
+    );
+  }
+
   let body: { id?: unknown; status?: unknown; staffReply?: unknown };
   try {
     body = (await request.json()) as {

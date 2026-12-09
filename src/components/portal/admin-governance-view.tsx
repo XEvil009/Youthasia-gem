@@ -1,10 +1,25 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import type {
+  AccountVerificationState,
+  PublicAuthUser,
+} from "@/lib/auth/session-auth";
 import type { InvoiceStatus, SupportTicketStatus } from "@/modules/platform/types";
+import { useAuth } from "../auth-provider";
 import { CheckIcon } from "../icons";
 import { useWorkspaceStore } from "../workspace-store-provider";
 import { formatInr, statusTone } from "./portal-helpers";
+
+interface StaffInviteSummary {
+  id: string;
+  email: string;
+  role: "staff";
+  organizationName: string;
+  createdByEmail: string;
+  expiresAt: string;
+  consumedAt: string | null;
+}
 
 const INVOICE_STATUSES: readonly InvoiceStatus[] = [
   "Draft",
@@ -19,7 +34,14 @@ const TICKET_STATUSES: readonly SupportTicketStatus[] = [
   "Resolved",
 ];
 
+const ACCOUNT_STATES: readonly AccountVerificationState[] = [
+  "active",
+  "pending_review",
+  "suspended",
+];
+
 export function AdminGovernanceView() {
+  const { user, authFetch } = useAuth();
   const {
     jobs,
     applications,
@@ -42,6 +64,87 @@ export function AdminGovernanceView() {
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Access Governance: staff invitations & account lifecycle
+  const [accounts, setAccounts] = useState<PublicAuthUser[]>([]);
+  const [invites, setInvites] = useState<StaffInviteSummary[]>([]);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [latestInvitePath, setLatestInvitePath] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user || user.role !== "admin") return;
+    let active = true;
+    const fetchAccounts = async () => {
+      try {
+        const res = await authFetch("/api/auth/invitations");
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as {
+          accounts?: PublicAuthUser[];
+          invites?: StaffInviteSummary[];
+        };
+        if (!active) return;
+        if (Array.isArray(data.accounts)) setAccounts(data.accounts);
+        if (Array.isArray(data.invites)) setInvites(data.invites);
+      } catch {
+        // Ignore network hiccup
+      }
+    };
+    void fetchAccounts();
+    return () => {
+      active = false;
+    };
+  }, [authFetch, user]);
+
+  const handleIssueStaffInvite = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setNotice(null);
+    setLatestInvitePath(null);
+    const res = await authFetch("/api/auth/invitations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: inviteEmail }),
+    });
+    const data = (await res.json()) as {
+      invite?: StaffInviteSummary;
+      inviteUrlPath?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.invite) {
+      setErrorMsg(data.error ?? "Unable to create staff invitation.");
+      return;
+    }
+    setInviteEmail("");
+    setLatestInvitePath(data.inviteUrlPath ?? null);
+    setInvites((prev) => [data.invite!, ...prev]);
+    setNotice(`Single-use staff invitation created for ${data.invite.email}.`);
+  };
+
+  const handleUpdateAccountStatus = async (
+    userId: string,
+    accountStatus: AccountVerificationState,
+  ) => {
+    setErrorMsg(null);
+    const res = await authFetch("/api/auth/invitations", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId, accountStatus }),
+    });
+    const data = (await res.json()) as {
+      account?: PublicAuthUser;
+      error?: string;
+    };
+    if (!res.ok || !data.account) {
+      setErrorMsg(data.error ?? "Unable to update account status.");
+      return;
+    }
+    setAccounts((prev) =>
+      prev.map((item) => (item.id === userId ? data.account! : item)),
+    );
+    setNotice(
+      `Account ${data.account.email} updated to ${data.account.accountStatus}.`,
+    );
+  };
 
   const handleIssueInvoice = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -127,6 +230,140 @@ export function AdminGovernanceView() {
           <span>{notice}</span>
         </div>
       )}
+
+      {/* Account Verification Approvals & Staff Onboarding Invites */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6 lg:col-span-5">
+          <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+            Invite Staff Coordinator
+          </h2>
+          <p className="mt-1 text-xs text-[var(--ycs-color-muted)]">
+            Internal YCS staff coordinators onboard strictly via single-use administrator invitations.
+          </p>
+          <form onSubmit={handleIssueStaffInvite} className="mt-4 space-y-3 text-xs">
+            <div>
+              <label
+                htmlFor="gov-invite-email"
+                className="block font-semibold text-[var(--ycs-color-primary)]"
+              >
+                Staff work email
+              </label>
+              <input
+                id="gov-invite-email"
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="coordinator@youthasiaconsultancy.com"
+                className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+              />
+            </div>
+            <button
+              type="submit"
+              className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
+            >
+              Generate Staff Invitation
+            </button>
+          </form>
+
+          {latestInvitePath && (
+            <div className="mt-4 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-3 text-xs">
+              <p className="font-semibold text-[var(--ycs-color-primary)]">
+                Single-use Staff Onboarding Link:
+              </p>
+              <p className="mt-1 break-all font-mono-tabular text-[11px] text-[var(--ycs-color-info)]">
+                {latestInvitePath}
+              </p>
+            </div>
+          )}
+
+          {invites.length > 0 && (
+            <ul className="mt-4 divide-y divide-[var(--ycs-color-border)] text-xs">
+              {invites.slice(0, 5).map((inv) => (
+                <li key={inv.id} className="flex items-center justify-between py-2">
+                  <span className="font-medium text-[var(--ycs-color-primary)]">
+                    {inv.email}
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      inv.consumedAt
+                        ? "text-[var(--ycs-color-success)]"
+                        : "text-[var(--ycs-color-warning)]"
+                    }`}
+                  >
+                    {inv.consumedAt ? "Accepted" : "Pending"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white lg:col-span-7">
+          <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+            <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+              Registered Accounts &amp; Employer Approvals ({accounts.length})
+            </h2>
+            <p className="text-xs text-[var(--ycs-color-muted)]">
+              Activate pending Employer registrations or suspend compromised accounts.
+            </p>
+          </div>
+          {accounts.length === 0 ? (
+            <p className="p-6 text-xs text-[var(--ycs-color-muted)]">
+              No registered user accounts recorded in this instance yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] text-[var(--ycs-color-muted)]">
+                    <th className="px-6 py-3 font-semibold">User</th>
+                    <th className="px-4 py-3 font-semibold">Role</th>
+                    <th className="px-6 py-3 font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--ycs-color-border)]">
+                  {accounts.map((acc) => (
+                    <tr key={acc.id}>
+                      <td className="px-6 py-3">
+                        <span className="block font-medium text-[var(--ycs-color-primary)]">
+                          {acc.fullName}
+                        </span>
+                        <span className="text-[var(--ycs-color-muted)]">
+                          {acc.email}
+                          {acc.organizationName ? ` · ${acc.organizationName}` : ""}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 capitalize font-medium text-[var(--ycs-color-primary)]">
+                        {acc.role}
+                      </td>
+                      <td className="px-6 py-3">
+                        <select
+                          aria-label={`Account status for ${acc.email}`}
+                          value={acc.accountStatus}
+                          onChange={(e) =>
+                            void handleUpdateAccountStatus(
+                              acc.id,
+                              e.target.value as AccountVerificationState,
+                            )
+                          }
+                          className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold text-[var(--ycs-color-primary)]"
+                        >
+                          {ACCOUNT_STATES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
 
       {errorMsg && (
         <div

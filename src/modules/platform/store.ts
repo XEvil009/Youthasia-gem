@@ -305,11 +305,15 @@ export function createJob(input: {
       : "Published";
 
   const minParsed =
-    input.salaryMinInr === null || input.salaryMinInr === ""
+    input.salaryMinInr === undefined ||
+    input.salaryMinInr === null ||
+    input.salaryMinInr === ""
       ? null
       : Number(input.salaryMinInr);
   const maxParsed =
-    input.salaryMaxInr === null || input.salaryMaxInr === ""
+    input.salaryMaxInr === undefined ||
+    input.salaryMaxInr === null ||
+    input.salaryMaxInr === ""
       ? null
       : Number(input.salaryMaxInr);
 
@@ -1345,4 +1349,13 @@ export function updatePartnerStatus(
 
 export function listAuditLogs(): AuditLogEntry[] {
   return [...getAuditStore()];
+}
+
+export function recordAuditEvent(
+  actorRole: string,
+  action: string,
+  targetRef: string,
+  summary: string,
+): AuditLogEntry {
+  return appendAuditLog(actorRole, action, targetRef, summary);
 }

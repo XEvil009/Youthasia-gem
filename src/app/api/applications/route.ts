@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
 import {
   createJobApplication,
   listApplications,
@@ -14,8 +15,40 @@ const ALLOWED_STAGES: readonly ApplicationStage[] = [
   "Withdrawn",
 ];
 
-export async function GET() {
-  return NextResponse.json({ applications: listApplications() });
+export async function GET(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+
+  const allApplications = listApplications();
+  if (hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json({ applications: allApplications });
+  }
+
+  if (session.role === "candidate") {
+    return NextResponse.json({
+      applications: allApplications.filter(
+        (app) => app.candidateEmail.toLowerCase() === session.email,
+      ),
+    });
+  }
+
+  if (session.role === "employer") {
+    if (session.accountStatus !== "active" || !session.organizationName) {
+      return NextResponse.json({ applications: [] });
+    }
+    const org = session.organizationName.toLowerCase();
+    return NextResponse.json({
+      applications: allApplications.filter(
+        (app) =>
+          (app.stage === "Shortlisted" || app.stage === "Interview Scheduled") &&
+          app.employerDisplay.toLowerCase() === org,
+      ),
+    });
+  }
+
+  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 }
 
 export async function POST(request: NextRequest) {
@@ -29,7 +62,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = createJobApplication(body);
+  const session = await resolveRequestSession(request);
+  const payload =
+    session && session.role === "candidate"
+      ? { ...body, candidateEmail: session.email }
+      : body;
+
+  const result = createJobApplication(payload);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -38,6 +77,11 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+
   let body: { id?: unknown; stage?: unknown };
   try {
     body = (await request.json()) as { id?: unknown; stage?: unknown };
@@ -58,13 +102,38 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  const updated = updateApplicationStage(id, stage);
-  if (!updated) {
+  const existing = listApplications().find((item) => item.id === id);
+  if (!existing) {
     return NextResponse.json(
       { error: "Application not found." },
       { status: 404 },
     );
   }
 
-  return NextResponse.json({ application: updated });
+  if (hasAllowedRole(session, ["staff", "admin"])) {
+    const updated = updateApplicationStage(id, stage);
+    return NextResponse.json({ application: updated });
+  }
+
+  if (session.role === "candidate") {
+    if (existing.candidateEmail.toLowerCase() !== session.email) {
+      return NextResponse.json(
+        { error: "You may only modify your own job applications." },
+        { status: 403 },
+      );
+    }
+    if (stage !== "Withdrawn") {
+      return NextResponse.json(
+        { error: "Candidates may only withdraw their own applications." },
+        { status: 403 },
+      );
+    }
+    const updated = updateApplicationStage(id, "Withdrawn");
+    return NextResponse.json({ application: updated });
+  }
+
+  return NextResponse.json(
+    { error: "Insufficient permissions to update application stage." },
+    { status: 403 },
+  );
 }

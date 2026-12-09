@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
 import {
   createTrainingRegistration,
   listTrainingRegistrations,
@@ -12,8 +13,26 @@ const ALLOWED_STATUSES: readonly TrainingRegistrationStatus[] = [
   "Completed",
 ];
 
-export async function GET() {
-  return NextResponse.json({ registrations: listTrainingRegistrations() });
+export async function GET(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+
+  const allRegs = listTrainingRegistrations();
+  if (hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json({ registrations: allRegs });
+  }
+
+  if (session.role === "candidate") {
+    return NextResponse.json({
+      registrations: allRegs.filter(
+        (reg) => reg.learnerEmail.toLowerCase() === session.email,
+      ),
+    });
+  }
+
+  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 }
 
 export async function POST(request: NextRequest) {
@@ -24,7 +43,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const result = createTrainingRegistration(body);
+  const session = await resolveRequestSession(request);
+  const payload =
+    session && session.role === "candidate"
+      ? { ...body, learnerEmail: session.email }
+      : body;
+
+  const result = createTrainingRegistration(payload);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -33,6 +58,17 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Only YCS staff or administrators may update cohort registrations." },
+      { status: 403 },
+    );
+  }
+
   let body: { id?: unknown; status?: unknown };
   try {
     body = (await request.json()) as { id?: unknown; status?: unknown };

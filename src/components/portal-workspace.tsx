@@ -1,36 +1,38 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
-import { ArrowRightIcon } from "./icons";
+import { Suspense, useState, type FormEvent } from "react";
+import { AuthGatePanel } from "./auth-gate-panel";
+import { useAuth, type AuthRole } from "./auth-provider";
+import { ArrowRightIcon, CheckIcon } from "./icons";
 import { AdminGovernanceView } from "./portal/admin-governance-view";
 import { CandidatePortalView } from "./portal/candidate-portal-view";
 import { EmployerPortalView } from "./portal/employer-portal-view";
 import { StaffRecruitmentView } from "./portal/staff-recruitment-view";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
-type PortalRole = "candidate" | "employer" | "staff" | "admin";
-
-const ROLE_LABELS: Record<PortalRole, string> = {
+const ROLE_LABELS: Record<AuthRole, string> = {
   candidate: "Candidate Portal",
   employer: "Employer Portal",
   staff: "Staff Operations",
   admin: "Admin & Governance",
 };
 
-function PortalWorkspaceInner() {
-  const searchParams = useSearchParams();
-  const initialRoleParam = searchParams.get("role");
-  const resolvedRoleFromUrl: PortalRole =
-    initialRoleParam === "employer" ||
-    initialRoleParam === "staff" ||
-    initialRoleParam === "admin"
-      ? initialRoleParam
-      : "candidate";
+const ROLE_DISPLAY_NAMES: Record<AuthRole, string> = {
+  candidate: "Candidate",
+  employer: "Employer Partner",
+  staff: "Staff Coordinator",
+  admin: "Administrator",
+};
 
-  const [roleOverride, setRoleOverride] = useState<PortalRole | null>(null);
-  const role = roleOverride ?? resolvedRoleFromUrl;
+function PortalWorkspaceInner() {
+  const {
+    user,
+    isLoading,
+    verificationCodePreview,
+    verifyEmail,
+    logout,
+  } = useAuth();
 
   const {
     jobs,
@@ -42,23 +44,115 @@ function PortalWorkspaceInner() {
     isHydrated,
   } = useWorkspaceStore();
 
+  const [adminViewMode, setAdminViewMode] = useState<"admin" | "staff">("admin");
+  const [verifyCode, setVerifyCode] = useState("");
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
+
+  if (isLoading) {
+    return (
+      <div className="mx-auto max-w-[1200px] px-5 py-12 sm:px-8">
+        <div className="h-72 animate-pulse rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white" />
+      </div>
+    );
+  }
+
+  // Strict session gate: unauthenticated users cannot inspect operational tabs or records
+  if (!user) {
+    return (
+      <div className="mx-auto max-w-[1200px] px-5 py-12 sm:px-8">
+        <AuthGatePanel />
+      </div>
+    );
+  }
+
+  const activeRoleView: AuthRole =
+    user.role === "admin" ? adminViewMode : user.role;
+
+  const allowedTabs: readonly AuthRole[] =
+    user.role === "admin"
+      ? ["admin", "staff"]
+      : [user.role];
+
+  const handleVerifyEmail = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setVerifyError(null);
+    setVerifyMessage(null);
+    const res = await verifyEmail(verifyCode);
+    if (!res.ok) {
+      setVerifyError(res.error);
+      return;
+    }
+    setVerifyMessage("Email verified successfully.");
+    setVerifyCode("");
+  };
+
   return (
     <div className="mx-auto max-w-[1400px] px-5 py-8 sm:px-8">
       <div className="grid gap-8 lg:grid-cols-12">
-        {/* Sidebar Navigation (240-280px equivalent) */}
-        <aside className="lg:col-span-3">
+        {/* Sidebar Navigation (role-gated strictly to user's verified privilege) */}
+        <aside className="lg:col-span-3 space-y-5">
           <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-5">
             <p className="text-xs font-semibold tracking-wider text-[var(--ycs-color-muted)] uppercase">
-              Portal Role View
+              Active Session
+            </p>
+            <p className="mt-2 text-sm font-semibold text-[var(--ycs-color-primary)]">
+              {user.fullName}
+            </p>
+            <p className="text-xs text-[var(--ycs-color-muted)] break-all">
+              {user.email}
+            </p>
+            {user.organizationName && (
+              <p className="mt-1 text-xs font-medium text-[var(--ycs-color-text)]">
+                {user.organizationName}
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ycs-color-border)] pt-3 text-xs">
+              <span className="font-semibold text-[var(--ycs-color-primary)]">
+                {ROLE_DISPLAY_NAMES[user.role]}
+              </span>
+              <span
+                className={`font-semibold ${
+                  user.accountStatus === "active"
+                    ? "text-[var(--ycs-color-success)]"
+                    : user.accountStatus === "pending_review"
+                      ? "text-[var(--ycs-color-warning)]"
+                      : "text-[var(--ycs-color-danger)]"
+                }`}
+              >
+                {user.accountStatus === "active"
+                  ? "Active"
+                  : user.accountStatus === "pending_review"
+                    ? "Pending Review"
+                    : "Suspended"}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={logout}
+              className="mt-4 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-2 text-xs font-semibold text-[var(--ycs-color-primary)] hover:border-[var(--ycs-color-primary)]"
+            >
+              Sign Out
+            </button>
+          </div>
+
+          <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-5">
+            <p className="text-xs font-semibold tracking-wider text-[var(--ycs-color-muted)] uppercase">
+              Authorized Workspace
             </p>
             <nav aria-label="Workspace portals" className="mt-3 space-y-1.5">
-              {(["candidate", "employer", "staff", "admin"] as const).map((item) => (
+              {allowedTabs.map((item) => (
                 <button
                   key={item}
                   type="button"
-                  onClick={() => setRoleOverride(item)}
+                  onClick={() => {
+                    if (user.role === "admin" && (item === "admin" || item === "staff")) {
+                      setAdminViewMode(item);
+                    }
+                  }}
                   className={`flex w-full items-center justify-between rounded-[var(--ycs-radius-control)] px-3.5 py-2.5 text-left text-sm font-semibold transition-colors whitespace-nowrap ${
-                    role === item
+                    activeRoleView === item
                       ? "bg-[var(--ycs-color-primary)] text-white"
                       : "text-[var(--ycs-color-text)] hover:bg-[var(--ycs-color-surface)]"
                   }`}
@@ -95,12 +189,6 @@ function PortalWorkspaceInner() {
                 </li>
               </ul>
             </div>
-
-            <div className="mt-6 border-t border-[var(--ycs-color-border)] pt-4 text-xs text-[var(--ycs-color-muted)]">
-              <p>
-                Interactive MVP workspace synchronized with YCS operational API routes and audit records.
-              </p>
-            </div>
           </div>
         </aside>
 
@@ -112,15 +200,15 @@ function PortalWorkspaceInner() {
                 <span>YCS Workspace</span>
                 <span aria-hidden="true"> / </span>
                 <span className="font-semibold text-[var(--ycs-color-primary)]">
-                  {ROLE_LABELS[role]}
+                  {ROLE_LABELS[activeRoleView]}
                 </span>
               </p>
               <h1 className="mt-1 font-display text-3xl font-semibold text-[var(--ycs-color-primary)]">
-                {ROLE_LABELS[role]}
+                {ROLE_LABELS[activeRoleView]}
               </h1>
             </div>
 
-            {role === "employer" ? (
+            {activeRoleView === "employer" ? (
               <Link
                 href="/for-employers"
                 className="inline-flex items-center gap-1.5 rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap shrink-0"
@@ -139,6 +227,76 @@ function PortalWorkspaceInner() {
             )}
           </div>
 
+          {/* Email Verification Banner if unverified */}
+          {!user.emailVerified && (
+            <div className="mt-5 rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-warning)]/35 bg-amber-50/75 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <p className="font-semibold text-[var(--ycs-color-primary)]">
+                    Verify your email address
+                  </p>
+                  <p className="mt-0.5 text-[var(--ycs-color-muted)]">
+                    Enter the 6-digit verification code sent for{" "}
+                    <span className="font-medium text-[var(--ycs-color-primary)]">
+                      {user.email}
+                    </span>
+                    {verificationCodePreview ? (
+                      <>
+                        {" "}
+                        (Preview code:{" "}
+                        <span className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                          {verificationCodePreview}
+                        </span>
+                        )
+                      </>
+                    ) : null}
+                  </p>
+                </div>
+                <form onSubmit={handleVerifyEmail} className="flex items-center gap-2">
+                  <input
+                    aria-label="6-digit verification code"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={verifyCode}
+                    onChange={(e) => setVerifyCode(e.target.value)}
+                    placeholder="6-digit code"
+                    className="w-28 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-white px-3 py-1.5 font-mono-tabular text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-3 py-1.5 font-semibold text-white whitespace-nowrap"
+                  >
+                    Verify
+                  </button>
+                </form>
+              </div>
+              {verifyError && (
+                <p className="mt-2 text-[var(--ycs-color-danger)]">{verifyError}</p>
+              )}
+            </div>
+          )}
+
+          {verifyMessage && (
+            <div
+              role="status"
+              className="mt-4 flex items-center gap-2 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-success)]/30 bg-emerald-50 px-4 py-2 text-xs font-medium text-[var(--ycs-color-success)]"
+            >
+              <CheckIcon className="h-4 w-4 shrink-0" />
+              <span>{verifyMessage}</span>
+            </div>
+          )}
+
+          {user.role === "employer" && user.accountStatus === "pending_review" && (
+            <div className="mt-5 rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white px-5 py-4 text-xs text-[var(--ycs-color-muted)]">
+              <span className="font-semibold text-[var(--ycs-color-primary)]">
+                Employer Account Verification Pending:
+              </span>{" "}
+              Your organization can submit new hiring mandates now. Candidate shortlists, interviews, staffing deployments, and GST invoices unlock once a YCS administrator activates your employer account.
+            </div>
+          )}
+
           {!isHydrated ? (
             <div className="mt-6 space-y-4">
               <div className="h-24 animate-pulse rounded-[var(--ycs-radius-card)] bg-white border border-[var(--ycs-color-border)]" />
@@ -146,7 +304,7 @@ function PortalWorkspaceInner() {
             </div>
           ) : (
             <div className="mt-6 space-y-8">
-              {/* Live Summary Strip (tabular figures computed strictly from store) */}
+              {/* Role-scoped Summary Strip */}
               <div className="grid gap-4 sm:grid-cols-4">
                 <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-4">
                   <p className="text-xs text-[var(--ycs-color-muted)]">Published Jobs</p>
@@ -167,18 +325,25 @@ function PortalWorkspaceInner() {
                   </p>
                 </div>
                 <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-4">
-                  <p className="text-xs text-[var(--ycs-color-muted)]">Open Enquiries · Tickets</p>
+                  <p className="text-xs text-[var(--ycs-color-muted)]">
+                    {activeRoleView === "staff" || activeRoleView === "admin"
+                      ? "Open Enquiries · Tickets"
+                      : "Support Tickets"}
+                  </p>
                   <p className="mt-1 font-mono-tabular text-2xl font-semibold text-[var(--ycs-color-primary)]">
-                    {enquiries.filter((e) => e.status !== "Responded").length} ·{" "}
-                    {supportTickets.filter((t) => t.status !== "Resolved").length}
+                    {activeRoleView === "staff" || activeRoleView === "admin"
+                      ? `${enquiries.filter((e) => e.status !== "Responded").length} · ${
+                          supportTickets.filter((t) => t.status !== "Resolved").length
+                        }`
+                      : supportTickets.length}
                   </p>
                 </div>
               </div>
 
-              {role === "candidate" && <CandidatePortalView />}
-              {role === "employer" && <EmployerPortalView />}
-              {role === "staff" && <StaffRecruitmentView />}
-              {role === "admin" && <AdminGovernanceView />}
+              {activeRoleView === "candidate" && <CandidatePortalView />}
+              {activeRoleView === "employer" && <EmployerPortalView />}
+              {activeRoleView === "staff" && <StaffRecruitmentView />}
+              {activeRoleView === "admin" && <AdminGovernanceView />}
             </div>
           )}
         </div>

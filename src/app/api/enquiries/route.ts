@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
 import {
   createEnquiry,
   listEnquiries,
@@ -12,7 +13,17 @@ const ALLOWED_STATUSES: readonly EnquiryStatus[] = [
   "Responded",
 ];
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Staff or administrator access required to view enquiries." },
+      { status: 403 },
+    );
+  }
   return NextResponse.json({ enquiries: listEnquiries() });
 }
 
@@ -36,6 +47,17 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Staff or administrator access required to update enquiry status." },
+      { status: 403 },
+    );
+  }
+
   let body: { id?: unknown; status?: unknown };
   try {
     body = (await request.json()) as { id?: unknown; status?: unknown };

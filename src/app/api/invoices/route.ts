@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
 import {
   createInvoice,
   listInvoices,
@@ -13,11 +14,44 @@ const ALLOWED_STATUSES: readonly InvoiceStatus[] = [
   "Overdue",
 ];
 
-export async function GET() {
-  return NextResponse.json({ invoices: listInvoices() });
+export async function GET(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+
+  const allInvoices = listInvoices();
+  if (hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json({ invoices: allInvoices });
+  }
+
+  if (session.role === "employer") {
+    if (session.accountStatus !== "active" || !session.organizationName) {
+      return NextResponse.json({ invoices: [] });
+    }
+    const org = session.organizationName.toLowerCase();
+    return NextResponse.json({
+      invoices: allInvoices.filter(
+        (inv) => inv.clientOrganization.toLowerCase() === org,
+      ),
+    });
+  }
+
+  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 }
 
 export async function POST(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Only YCS staff or administrators may issue client invoices." },
+      { status: 403 },
+    );
+  }
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -34,6 +68,17 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Only YCS staff or administrators may reconcile invoices." },
+      { status: 403 },
+    );
+  }
+
   let body: { id?: unknown; status?: unknown; paymentReference?: unknown };
   try {
     body = (await request.json()) as {

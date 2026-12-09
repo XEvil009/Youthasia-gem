@@ -10,10 +10,12 @@ import {
   useWorkspaceStore,
   type CandidateProfileDraft,
 } from "../workspace-store-provider";
+import { useAuth } from "../auth-provider";
 import { statusTone } from "./portal-helpers";
 import { SupportHelpdeskPanel } from "./support-helpdesk-panel";
 
 export function CandidatePortalView() {
+  const { user } = useAuth();
   const {
     jobs,
     savedJobIds,
@@ -367,8 +369,8 @@ export function CandidatePortalView() {
       {/* Candidate Support Helpdesk */}
       <SupportHelpdeskPanel
         requesterRole="Candidate"
-        defaultName={candidateProfile.fullName}
-        defaultEmail={candidateProfile.email}
+        defaultName={candidateProfile.fullName || user?.fullName || ""}
+        defaultEmail={user?.email || candidateProfile.email || ""}
       />
     </div>
   );

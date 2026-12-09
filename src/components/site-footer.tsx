@@ -93,18 +93,13 @@ export function SiteFooter() {
                 </Link>
               </li>
               <li>
-                <Link href="/portal?role=candidate" className="hover:text-white hover:underline underline-offset-4">
-                  Candidate Workspace
+                <Link href="/login" className="hover:text-white hover:underline underline-offset-4">
+                  Sign In &amp; Register
                 </Link>
               </li>
               <li>
-                <Link href="/portal?role=employer" className="hover:text-white hover:underline underline-offset-4">
-                  Employer Workspace
-                </Link>
-              </li>
-              <li>
-                <Link href="/portal?role=staff" className="hover:text-white hover:underline underline-offset-4">
-                  Staff Operations Queue
+                <Link href="/portal" className="hover:text-white hover:underline underline-offset-4">
+                  Role Workspace Portal
                 </Link>
               </li>
             </ul>

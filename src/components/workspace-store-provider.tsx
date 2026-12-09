@@ -8,20 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  INITIAL_APPLICATIONS,
-  INITIAL_ASSIGNMENTS,
-  INITIAL_AUDIT_LOGS,
-  INITIAL_EMPLOYER_REQUIREMENTS,
-  INITIAL_ENQUIRIES,
-  INITIAL_INTERVIEWS,
-  INITIAL_INVOICES,
-  INITIAL_PARTNERS,
-  INITIAL_PAYROLL_RUNS,
-  INITIAL_SUPPORT_TICKETS,
-  INITIAL_TRAINING_REGISTRATIONS,
-  YCS_JOBS,
-} from "@/modules/platform/data";
+import { YCS_JOBS } from "@/modules/platform/data";
 import type {
   ApplicationStage,
   AssignmentStatus,
@@ -47,6 +34,7 @@ import type {
   TrainingRegistrationStatus,
   YcsJob,
 } from "@/modules/platform/types";
+import { useAuth } from "./auth-provider";
 
 export interface CandidateProfileDraft {
   fullName: string;
@@ -135,72 +123,47 @@ const WorkspaceStoreContext = createContext<WorkspaceStoreValue | null>(null);
 
 const SAVED_JOBS_KEY = "ycs_saved_jobs_v2";
 const PROFILE_KEY = "ycs_candidate_profile_v2";
-const ENQUIRIES_KEY = "ycs_enquiries_v2";
-const APPLICATIONS_KEY = "ycs_applications_v2";
-const REQUIREMENTS_KEY = "ycs_requirements_v2";
 
 const DEFAULT_PROFILE: CandidateProfileDraft = {
-  fullName: "Arjun Mukherjee",
-  email: "arjun.m@example.org",
-  phone: "+91 98300 00412",
+  fullName: "",
+  email: "",
+  phone: "",
   city: "Kolkata, West Bengal",
-  headline: "Senior TypeScript & Enterprise Web Engineer",
-  experienceYears: "6 years",
+  headline: "",
+  experienceYears: "",
   preferredWorkMode: "Hybrid",
-  cvReady: true,
+  cvReady: false,
 };
 
-function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] {
-  const seen = new Set(primary.map((item) => item.id));
-  const merged = [...primary];
-  for (const item of secondary) {
-    if (!seen.has(item.id)) {
-      seen.add(item.id);
-      merged.push(item);
-    }
-  }
-  return merged;
-}
-
 export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
+  const { user, token, authFetch } = useAuth();
+
   const [savedJobIds, setSavedJobIds] = useState<string[]>(["job-001", "job-003"]);
   const [candidateProfile, setCandidateProfile] =
     useState<CandidateProfileDraft>(DEFAULT_PROFILE);
-  const [jobs, setJobs] = useState<YcsJob[]>([...YCS_JOBS]);
-  const [enquiries, setEnquiries] = useState<EnquiryRecord[]>([...INITIAL_ENQUIRIES]);
-  const [applications, setApplications] = useState<JobApplicationRecord[]>([
-    ...INITIAL_APPLICATIONS,
-  ]);
-  const [requirements, setRequirements] = useState<EmployerRequirementRecord[]>([
-    ...INITIAL_EMPLOYER_REQUIREMENTS,
-  ]);
-  const [interviews, setInterviews] = useState<InterviewRecord[]>([
-    ...INITIAL_INTERVIEWS,
-  ]);
-  const [assignments, setAssignments] = useState<StaffingAssignmentRecord[]>([
-    ...INITIAL_ASSIGNMENTS,
-  ]);
-  const [payrollRuns, setPayrollRuns] = useState<PayrollRecord[]>([
-    ...INITIAL_PAYROLL_RUNS,
-  ]);
-  const [invoices, setInvoices] = useState<InvoiceRecord[]>([...INITIAL_INVOICES]);
-  const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([
-    ...INITIAL_SUPPORT_TICKETS,
-  ]);
+  const [jobs, setJobs] = useState<YcsJob[]>(
+    () => YCS_JOBS.filter((j) => j.status === "Published"),
+  );
+  // Private operational collections stay empty until verified session authentication succeeds
+  const [enquiries, setEnquiries] = useState<EnquiryRecord[]>([]);
+  const [applications, setApplications] = useState<JobApplicationRecord[]>([]);
+  const [requirements, setRequirements] = useState<EmployerRequirementRecord[]>([]);
+  const [interviews, setInterviews] = useState<InterviewRecord[]>([]);
+  const [assignments, setAssignments] = useState<StaffingAssignmentRecord[]>([]);
+  const [payrollRuns, setPayrollRuns] = useState<PayrollRecord[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [trainingRegistrations, setTrainingRegistrations] = useState<
     TrainingRegistrationRecord[]
-  >([...INITIAL_TRAINING_REGISTRATIONS]);
-  const [partners, setPartners] = useState<PartnerReferralRecord[]>([
-    ...INITIAL_PARTNERS,
-  ]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([
-    ...INITIAL_AUDIT_LOGS,
-  ]);
+  >([]);
+  const [partners, setPartners] = useState<PartnerReferralRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
 
   const refreshAuditLogs = useCallback(async () => {
+    if (!user || (user.role !== "staff" && user.role !== "admin")) return;
     try {
-      const res = await fetch("/api/audit");
+      const res = await authFetch("/api/audit");
       if (res.ok) {
         const data = (await res.json()) as { auditLogs?: AuditLogEntry[] };
         if (Array.isArray(data.auditLogs)) {
@@ -210,12 +173,21 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
     } catch {
       // Keep current audit logs offline
     }
-  }, []);
+  }, [authFetch, user]);
+
+  // Derive authenticated user identity cleanly without cascading effect renders
+  const effectiveCandidateProfile: CandidateProfileDraft = user
+    ? {
+        ...candidateProfile,
+        fullName: candidateProfile.fullName || user.fullName,
+        email: user.email,
+      }
+    : candidateProfile;
 
   useEffect(() => {
     let active = true;
 
-    const loadInitial = async () => {
+    const loadBookmarksAndProfile = () => {
       try {
         const storedSaved = window.localStorage.getItem(SAVED_JOBS_KEY);
         if (storedSaved) {
@@ -225,127 +197,147 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         const storedProfile = window.localStorage.getItem(PROFILE_KEY);
         if (storedProfile) {
           const parsed = JSON.parse(storedProfile);
-          if (parsed && typeof parsed.fullName === "string") {
-            setCandidateProfile(parsed);
+          if (parsed && typeof parsed.city === "string") {
+            setCandidateProfile((prev) => ({ ...prev, ...parsed }));
           }
         }
       } catch {
         // Ignore invalid localStorage
       }
+    };
+
+    const loadWorkspaceData = async () => {
+      loadBookmarksAndProfile();
 
       try {
+        const jobsRes = await authFetch("/api/jobs");
+        if (active && jobsRes.ok) {
+          const data = (await jobsRes.json()) as { jobs?: YcsJob[] };
+          if (Array.isArray(data.jobs)) setJobs(data.jobs);
+        }
+      } catch {
+        // Retain public jobs snapshot
+      }
+
+      if (!user) {
+        if (active) {
+          setEnquiries([]);
+          setApplications([]);
+          setRequirements([]);
+          setInterviews([]);
+          setAssignments([]);
+          setPayrollRuns([]);
+          setInvoices([]);
+          setSupportTickets([]);
+          setTrainingRegistrations([]);
+          setPartners([]);
+          setAuditLogs([]);
+          setIsHydrated(true);
+        }
+        return;
+      }
+
+      try {
+        const isStaffOrAdmin = user.role === "staff" || user.role === "admin";
+        const isEmployer = user.role === "employer";
+        const isCandidate = user.role === "candidate";
+
         const [
-          jobsRes,
-          enqRes,
           appRes,
-          reqRes,
           intRes,
+          supRes,
+          enqRes,
+          reqRes,
           wfRes,
           invRes,
-          supRes,
           trnRes,
           prtRes,
           audRes,
         ] = await Promise.all([
-          fetch("/api/jobs"),
-          fetch("/api/enquiries"),
-          fetch("/api/applications"),
-          fetch("/api/employer-requirements"),
-          fetch("/api/interviews"),
-          fetch("/api/workforce"),
-          fetch("/api/invoices"),
-          fetch("/api/support"),
-          fetch("/api/training-registrations"),
-          fetch("/api/partners"),
-          fetch("/api/audit"),
+          authFetch("/api/applications"),
+          authFetch("/api/interviews"),
+          authFetch("/api/support"),
+          isStaffOrAdmin ? authFetch("/api/enquiries") : Promise.resolve(null),
+          isStaffOrAdmin || isEmployer
+            ? authFetch("/api/employer-requirements")
+            : Promise.resolve(null),
+          isStaffOrAdmin || isEmployer
+            ? authFetch("/api/workforce")
+            : Promise.resolve(null),
+          isStaffOrAdmin || isEmployer
+            ? authFetch("/api/invoices")
+            : Promise.resolve(null),
+          isStaffOrAdmin || isCandidate
+            ? authFetch("/api/training-registrations")
+            : Promise.resolve(null),
+          isStaffOrAdmin ? authFetch("/api/partners") : Promise.resolve(null),
+          isStaffOrAdmin ? authFetch("/api/audit") : Promise.resolve(null),
         ]);
 
         if (!active) return;
 
-        if (jobsRes.ok) {
-          const data = (await jobsRes.json()) as { jobs?: YcsJob[] };
-          if (Array.isArray(data.jobs)) setJobs(data.jobs);
+        if (appRes?.ok) {
+          const data = (await appRes.json()) as { applications?: JobApplicationRecord[] };
+          setApplications(Array.isArray(data.applications) ? data.applications : []);
         }
-        if (enqRes.ok) {
+        if (intRes?.ok) {
+          const data = (await intRes.json()) as { interviews?: InterviewRecord[] };
+          setInterviews(Array.isArray(data.interviews) ? data.interviews : []);
+        }
+        if (supRes?.ok) {
+          const data = (await supRes.json()) as { tickets?: SupportTicketRecord[] };
+          setSupportTickets(Array.isArray(data.tickets) ? data.tickets : []);
+        }
+        if (enqRes?.ok) {
           const data = (await enqRes.json()) as { enquiries?: EnquiryRecord[] };
-          if (Array.isArray(data.enquiries)) {
-            const localRaw = window.localStorage.getItem(ENQUIRIES_KEY);
-            const localList: EnquiryRecord[] = localRaw ? JSON.parse(localRaw) : [];
-            setEnquiries(mergeById(data.enquiries, localList));
-          }
+          setEnquiries(Array.isArray(data.enquiries) ? data.enquiries : []);
         }
-        if (appRes.ok) {
-          const data = (await appRes.json()) as {
-            applications?: JobApplicationRecord[];
-          };
-          if (Array.isArray(data.applications)) {
-            const localRaw = window.localStorage.getItem(APPLICATIONS_KEY);
-            const localList: JobApplicationRecord[] = localRaw
-              ? JSON.parse(localRaw)
-              : [];
-            setApplications(mergeById(data.applications, localList));
-          }
-        }
-        if (reqRes.ok) {
+        if (reqRes?.ok) {
           const data = (await reqRes.json()) as {
             requirements?: EmployerRequirementRecord[];
           };
-          if (Array.isArray(data.requirements)) {
-            const localRaw = window.localStorage.getItem(REQUIREMENTS_KEY);
-            const localList: EmployerRequirementRecord[] = localRaw
-              ? JSON.parse(localRaw)
-              : [];
-            setRequirements(mergeById(data.requirements, localList));
-          }
+          setRequirements(Array.isArray(data.requirements) ? data.requirements : []);
         }
-        if (intRes.ok) {
-          const data = (await intRes.json()) as { interviews?: InterviewRecord[] };
-          if (Array.isArray(data.interviews)) setInterviews(data.interviews);
-        }
-        if (wfRes.ok) {
+        if (wfRes?.ok) {
           const data = (await wfRes.json()) as {
             assignments?: StaffingAssignmentRecord[];
             payrollRuns?: PayrollRecord[];
           };
-          if (Array.isArray(data.assignments)) setAssignments(data.assignments);
-          if (Array.isArray(data.payrollRuns)) setPayrollRuns(data.payrollRuns);
+          setAssignments(Array.isArray(data.assignments) ? data.assignments : []);
+          setPayrollRuns(Array.isArray(data.payrollRuns) ? data.payrollRuns : []);
         }
-        if (invRes.ok) {
+        if (invRes?.ok) {
           const data = (await invRes.json()) as { invoices?: InvoiceRecord[] };
-          if (Array.isArray(data.invoices)) setInvoices(data.invoices);
+          setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
         }
-        if (supRes.ok) {
-          const data = (await supRes.json()) as { tickets?: SupportTicketRecord[] };
-          if (Array.isArray(data.tickets)) setSupportTickets(data.tickets);
-        }
-        if (trnRes.ok) {
+        if (trnRes?.ok) {
           const data = (await trnRes.json()) as {
             registrations?: TrainingRegistrationRecord[];
           };
-          if (Array.isArray(data.registrations)) {
-            setTrainingRegistrations(data.registrations);
-          }
+          setTrainingRegistrations(
+            Array.isArray(data.registrations) ? data.registrations : [],
+          );
         }
-        if (prtRes.ok) {
+        if (prtRes?.ok) {
           const data = (await prtRes.json()) as { partners?: PartnerReferralRecord[] };
-          if (Array.isArray(data.partners)) setPartners(data.partners);
+          setPartners(Array.isArray(data.partners) ? data.partners : []);
         }
-        if (audRes.ok) {
+        if (audRes?.ok) {
           const data = (await audRes.json()) as { auditLogs?: AuditLogEntry[] };
-          if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs);
+          setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
         }
       } catch {
-        // Keep seeded state if offline
+        // Fail closed cleanly without populating mock records
       } finally {
         if (active) setIsHydrated(true);
       }
     };
 
-    void loadInitial();
+    void loadWorkspaceData();
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch, token, user]);
 
   const toggleSavedJob = useCallback((jobId: string) => {
     setSavedJobIds((prev) => {
@@ -370,125 +362,103 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const addEnquiryRecord = useCallback((record: EnquiryRecord) => {
-    setEnquiries((prev) => {
-      const next = [record, ...prev];
-      try {
-        window.localStorage.setItem(ENQUIRIES_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
+  const addEnquiryRecord = useCallback(
+    (record: EnquiryRecord) => {
+      if (user && (user.role === "staff" || user.role === "admin")) {
+        setEnquiries((prev) => [record, ...prev]);
       }
-      return next;
-    });
-  }, []);
+    },
+    [user],
+  );
 
-  const addApplicationRecord = useCallback((record: JobApplicationRecord) => {
-    setApplications((prev) => {
-      const next = [record, ...prev];
-      try {
-        window.localStorage.setItem(APPLICATIONS_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
+  const addApplicationRecord = useCallback(
+    (record: JobApplicationRecord) => {
+      if (user) {
+        setApplications((prev) => [record, ...prev]);
       }
-      return next;
-    });
-  }, []);
+    },
+    [user],
+  );
 
-  const addRequirementRecord = useCallback((record: EmployerRequirementRecord) => {
-    setRequirements((prev) => {
-      const next = [record, ...prev];
-      try {
-        window.localStorage.setItem(REQUIREMENTS_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
+  const addRequirementRecord = useCallback(
+    (record: EmployerRequirementRecord) => {
+      if (user && (user.role === "employer" || user.role === "staff" || user.role === "admin")) {
+        setRequirements((prev) => [record, ...prev]);
       }
-      return next;
-    });
-  }, []);
+    },
+    [user],
+  );
 
   const addTrainingRegistrationRecord = useCallback(
     (record: TrainingRegistrationRecord) => {
-      setTrainingRegistrations((prev) => [record, ...prev]);
+      if (user) {
+        setTrainingRegistrations((prev) => [record, ...prev]);
+      }
     },
-    [],
+    [user],
   );
 
   const setApplicationStage = useCallback(
     async (id: string, stage: ApplicationStage) => {
-      setApplications((prev) => {
-        const next = prev.map((item) =>
-          item.id === id ? { ...item, stage } : item,
-        );
-        try {
-          window.localStorage.setItem(APPLICATIONS_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore
-        }
-        return next;
-      });
-
-      await fetch("/api/applications", {
+      const res = await authFetch("/api/applications", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, stage }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { application?: JobApplicationRecord };
+      if (data.application) {
+        setApplications((prev) =>
+          prev.map((item) => (item.id === id ? data.application! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const setEnquiryStatus = useCallback(
     async (id: string, status: EnquiryStatus) => {
-      setEnquiries((prev) => {
-        const next = prev.map((item) =>
-          item.id === id ? { ...item, status } : item,
-        );
-        try {
-          window.localStorage.setItem(ENQUIRIES_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore
-        }
-        return next;
-      });
-
-      await fetch("/api/enquiries", {
+      const res = await authFetch("/api/enquiries", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, status }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { enquiry?: EnquiryRecord };
+      if (data.enquiry) {
+        setEnquiries((prev) =>
+          prev.map((item) => (item.id === id ? data.enquiry! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const setRequirementStatus = useCallback(
     async (id: string, status: RequirementReviewStatus) => {
-      setRequirements((prev) => {
-        const next = prev.map((item) =>
-          item.id === id ? { ...item, status } : item,
-        );
-        try {
-          window.localStorage.setItem(REQUIREMENTS_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore
-        }
-        return next;
-      });
-
-      await fetch("/api/employer-requirements", {
+      const res = await authFetch("/api/employer-requirements", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, status }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { requirement?: EmployerRequirementRecord };
+      if (data.requirement) {
+        setRequirements((prev) =>
+          prev.map((item) => (item.id === id ? data.requirement! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const publishJob = useCallback(
     async (input: Record<string, unknown>): Promise<MutationResult<YcsJob>> => {
       try {
-        const res = await fetch("/api/jobs", {
+        const res = await authFetch("/api/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(input),
@@ -513,22 +483,24 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: "Network error while publishing vacancy." };
       }
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const setJobStatus = useCallback(
     async (id: string, status: JobPublicationStatus) => {
-      setJobs((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, status } : item)),
-      );
-      await fetch("/api/jobs", {
+      const res = await authFetch("/api/jobs", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, status }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { job?: YcsJob };
+      if (data.job) {
+        setJobs((prev) => prev.map((item) => (item.id === id ? data.job! : item)));
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const scheduleInterview = useCallback(
@@ -536,7 +508,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       input: Record<string, unknown>,
     ): Promise<MutationResult<InterviewRecord>> => {
       try {
-        const res = await fetch("/api/interviews", {
+        const res = await authFetch("/api/interviews", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(input),
@@ -562,31 +534,26 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: "Network error while scheduling interview." };
       }
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const updateInterviewStatus = useCallback(
     async (id: string, status: InterviewStatus, outcomeNotes?: string) => {
-      setInterviews((prev) =>
-        prev.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                status,
-                outcomeNotes:
-                  outcomeNotes !== undefined ? outcomeNotes : item.outcomeNotes,
-              }
-            : item,
-        ),
-      );
-      await fetch("/api/interviews", {
+      const res = await authFetch("/api/interviews", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, status, outcomeNotes }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { interview?: InterviewRecord };
+      if (data.interview) {
+        setInterviews((prev) =>
+          prev.map((item) => (item.id === id ? data.interview! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const createStaffingAssignment = useCallback(
@@ -594,7 +561,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       input: Record<string, unknown>,
     ): Promise<MutationResult<StaffingAssignmentRecord>> => {
       try {
-        const res = await fetch("/api/workforce", {
+        const res = await authFetch("/api/workforce", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ...input, kind: "assignment" }),
@@ -613,22 +580,26 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: "Network error creating assignment." };
       }
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const setAssignmentStatus = useCallback(
     async (id: string, status: AssignmentStatus) => {
-      setAssignments((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, status } : item)),
-      );
-      await fetch("/api/workforce", {
+      const res = await authFetch("/api/workforce", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind: "assignment", id, status }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { assignment?: StaffingAssignmentRecord };
+      if (data.assignment) {
+        setAssignments((prev) =>
+          prev.map((item) => (item.id === id ? data.assignment! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const createPayrollEntry = useCallback(
@@ -636,7 +607,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       input: Record<string, unknown>,
     ): Promise<MutationResult<PayrollRecord>> => {
       try {
-        const res = await fetch("/api/workforce", {
+        const res = await authFetch("/api/workforce", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ...input, kind: "payroll" }),
@@ -655,22 +626,26 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: "Network error preparing payroll entry." };
       }
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const setPayrollStatus = useCallback(
     async (id: string, status: PayrollStatus) => {
-      setPayrollRuns((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, status } : item)),
-      );
-      await fetch("/api/workforce", {
+      const res = await authFetch("/api/workforce", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind: "payroll", id, status }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { payrollRun?: PayrollRecord };
+      if (data.payrollRun) {
+        setPayrollRuns((prev) =>
+          prev.map((item) => (item.id === id ? data.payrollRun! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const createClientInvoice = useCallback(
@@ -678,7 +653,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       input: Record<string, unknown>,
     ): Promise<MutationResult<InvoiceRecord>> => {
       try {
-        const res = await fetch("/api/invoices", {
+        const res = await authFetch("/api/invoices", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(input),
@@ -697,7 +672,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: "Network error issuing invoice." };
       }
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const updateClientInvoice = useCallback(
@@ -705,28 +680,21 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       id: string,
       updates: { status?: InvoiceStatus; paymentReference?: string },
     ) => {
-      setInvoices((prev) =>
-        prev.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                status: updates.status ?? item.status,
-                paymentReference:
-                  updates.paymentReference !== undefined
-                    ? updates.paymentReference
-                    : item.paymentReference,
-              }
-            : item,
-        ),
-      );
-      await fetch("/api/invoices", {
+      const res = await authFetch("/api/invoices", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, ...updates }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { invoice?: InvoiceRecord };
+      if (data.invoice) {
+        setInvoices((prev) =>
+          prev.map((item) => (item.id === id ? data.invoice! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const submitSupportTicket = useCallback(
@@ -734,7 +702,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       input: Record<string, unknown>,
     ): Promise<MutationResult<SupportTicketRecord>> => {
       try {
-        const res = await fetch("/api/support", {
+        const res = await authFetch("/api/support", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(input),
@@ -753,7 +721,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: "Network error logging support ticket." };
       }
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const replySupportTicket = useCallback(
@@ -761,28 +729,21 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       id: string,
       updates: { status?: SupportTicketStatus; staffReply?: string },
     ) => {
-      setSupportTickets((prev) =>
-        prev.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                status: updates.status ?? item.status,
-                staffReply:
-                  updates.staffReply !== undefined
-                    ? updates.staffReply
-                    : item.staffReply,
-              }
-            : item,
-        ),
-      );
-      await fetch("/api/support", {
+      const res = await authFetch("/api/support", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, ...updates }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { ticket?: SupportTicketRecord };
+      if (data.ticket) {
+        setSupportTickets((prev) =>
+          prev.map((item) => (item.id === id ? data.ticket! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const registerForTraining = useCallback(
@@ -790,7 +751,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       input: Record<string, unknown>,
     ): Promise<MutationResult<TrainingRegistrationRecord>> => {
       try {
-        const res = await fetch("/api/training-registrations", {
+        const res = await authFetch("/api/training-registrations", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(input),
@@ -805,29 +766,37 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
             error: data.error ?? "Unable to submit training registration.",
           };
         }
-        setTrainingRegistrations((prev) => [data.registration!, ...prev]);
+        if (user) {
+          setTrainingRegistrations((prev) => [data.registration!, ...prev]);
+        }
         void refreshAuditLogs();
         return { ok: true, record: data.registration };
       } catch {
         return { ok: false, error: "Network error submitting registration." };
       }
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs, user],
   );
 
   const setTrainingRegStatus = useCallback(
     async (id: string, status: TrainingRegistrationStatus) => {
-      setTrainingRegistrations((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, status } : item)),
-      );
-      await fetch("/api/training-registrations", {
+      const res = await authFetch("/api/training-registrations", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, status }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        registration?: TrainingRegistrationRecord;
+      };
+      if (data.registration) {
+        setTrainingRegistrations((prev) =>
+          prev.map((item) => (item.id === id ? data.registration! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const submitPartnerReferral = useCallback(
@@ -835,7 +804,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       input: Record<string, unknown>,
     ): Promise<MutationResult<PartnerReferralRecord>> => {
       try {
-        const res = await fetch("/api/partners", {
+        const res = await authFetch("/api/partners", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(input),
@@ -854,22 +823,26 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: "Network error logging partner referral." };
       }
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   const setPartnerStatus = useCallback(
     async (id: string, status: PartnerStatus) => {
-      setPartners((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, status } : item)),
-      );
-      await fetch("/api/partners", {
+      const res = await authFetch("/api/partners", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, status }),
-      }).catch(() => undefined);
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { partner?: PartnerReferralRecord };
+      if (data.partner) {
+        setPartners((prev) =>
+          prev.map((item) => (item.id === id ? data.partner! : item)),
+        );
+      }
       void refreshAuditLogs();
     },
-    [refreshAuditLogs],
+    [authFetch, refreshAuditLogs],
   );
 
   return (
@@ -877,7 +850,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       value={{
         savedJobIds,
         toggleSavedJob,
-        candidateProfile,
+        candidateProfile: effectiveCandidateProfile,
         updateCandidateProfile,
         jobs,
         enquiries,

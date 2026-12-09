@@ -69,3 +69,12 @@ export function CheckIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function LockIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true" {...props}>
+      <rect x="4" y="9" width="12" height="8.5" rx="2" />
+      <path strokeLinecap="round" d="M6.75 9V6.5a3.25 3.25 0 0 1 6.5 0V9" />
+    </svg>
+  );
+}

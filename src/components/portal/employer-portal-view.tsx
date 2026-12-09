@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useAuth } from "../auth-provider";
 import { useWorkspaceStore } from "../workspace-store-provider";
 import { formatInr, statusTone } from "./portal-helpers";
 import { SupportHelpdeskPanel } from "./support-helpdesk-panel";
 
 export function EmployerPortalView() {
+  const { user } = useAuth();
   const { requirements, jobs, applications, interviews, invoices, assignments } =
     useWorkspaceStore();
 
@@ -220,8 +222,8 @@ export function EmployerPortalView() {
 
       <SupportHelpdeskPanel
         requesterRole="Employer"
-        defaultName="Debashis Roy"
-        defaultEmail="hr@bengalprecision.example.org"
+        defaultName={user?.fullName ?? ""}
+        defaultEmail={user?.email ?? ""}
       />
     </div>
   );

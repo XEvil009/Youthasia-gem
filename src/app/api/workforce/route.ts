@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
 import {
   createAssignment,
   createPayrollRun,
@@ -21,14 +22,49 @@ const ALLOWED_PAYROLL_STATUSES: readonly PayrollStatus[] = [
   "Approved",
 ];
 
-export async function GET() {
-  return NextResponse.json({
-    assignments: listAssignments(),
-    payrollRuns: listPayrollRuns(),
-  });
+export async function GET(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+
+  if (hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json({
+      assignments: listAssignments(),
+      payrollRuns: listPayrollRuns(),
+    });
+  }
+
+  if (session.role === "employer") {
+    if (session.accountStatus !== "active" || !session.organizationName) {
+      return NextResponse.json({ assignments: [], payrollRuns: [] });
+    }
+    const org = session.organizationName.toLowerCase();
+    return NextResponse.json({
+      assignments: listAssignments().filter(
+        (asg) => asg.clientOrganization.toLowerCase() === org,
+      ),
+      payrollRuns: listPayrollRuns().filter(
+        (pay) => pay.clientOrganization.toLowerCase() === org,
+      ),
+    });
+  }
+
+  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 }
 
 export async function POST(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Only YCS staff or administrators may manage workforce assignments and payroll." },
+      { status: 403 },
+    );
+  }
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -52,6 +88,17 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Only YCS staff or administrators may update workforce or payroll statuses." },
+      { status: 403 },
+    );
+  }
+
   let body: { kind?: unknown; id?: unknown; status?: unknown };
   try {
     body = (await request.json()) as { kind?: unknown; id?: unknown; status?: unknown };

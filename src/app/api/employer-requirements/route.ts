@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
 import {
   createEmployerRequirement,
   listEmployerRequirements,
@@ -12,8 +13,29 @@ const ALLOWED_STATUSES: readonly RequirementReviewStatus[] = [
   "Approved",
 ];
 
-export async function GET() {
-  return NextResponse.json({ requirements: listEmployerRequirements() });
+export async function GET(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+
+  const allReqs = listEmployerRequirements();
+  if (hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json({ requirements: allReqs });
+  }
+
+  if (session.role === "employer") {
+    const org = session.organizationName.toLowerCase();
+    return NextResponse.json({
+      requirements: allReqs.filter(
+        (req) =>
+          req.contactEmail.toLowerCase() === session.email ||
+          (org.length > 0 && req.organizationName.toLowerCase() === org),
+      ),
+    });
+  }
+
+  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 }
 
 export async function POST(request: NextRequest) {
@@ -36,6 +58,17 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  }
+  if (!hasAllowedRole(session, ["staff", "admin"])) {
+    return NextResponse.json(
+      { error: "Only YCS staff or administrators may verify hiring mandates." },
+      { status: 403 },
+    );
+  }
+
   let body: { id?: unknown; status?: unknown };
   try {
     body = (await request.json()) as { id?: unknown; status?: unknown };
