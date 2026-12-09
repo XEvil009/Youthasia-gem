@@ -163,6 +163,12 @@ export function AdminGovernanceView() {
     );
   };
 
+  const sanitizeCsvCell = (value: string): string => {
+    const escaped = value.replace(/"/g, '""');
+    const safe = /^[=+\-@\t\r]/.test(escaped) ? `'${escaped}` : escaped;
+    return `"${safe}"`;
+  };
+
   const handleExportCsv = () => {
     const rows: string[][] = [
       ["Timestamp", "Actor Role", "Action", "Target Ref", "Summary"],
@@ -171,10 +177,10 @@ export function AdminGovernanceView() {
         entry.actorRole,
         entry.action,
         entry.targetRef,
-        entry.summary.replace(/"/g, '""'),
+        entry.summary,
       ]),
     ];
-    const csv = rows.map((r) => r.map((cell) => `"${cell}"`).join(",")).join("\n");
+    const csv = rows.map((r) => r.map(sanitizeCsvCell).join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

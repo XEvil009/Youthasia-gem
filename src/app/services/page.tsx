@@ -10,6 +10,7 @@ export const metadata: Metadata = {
   title: "Services & Industries",
   description:
     "Explore Youthasia Consultancy Services staffing, executive search, technical recruitment, HR outsourcing, payroll coordination, and training programmes.",
+  alternates: { canonical: "/services" },
 };
 
 export default function ServicesPage() {
@@ -76,13 +77,19 @@ export default function ServicesPage() {
                       </div>
                     </div>
 
-                    <div className="mt-6">
+                    <div className="mt-6 flex flex-wrap items-center gap-5">
                       <Link
-                        href="/for-employers"
+                        href={`/services/${service.slug}`}
                         className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ycs-color-primary)] hover:underline underline-offset-4"
                       >
-                        <span>Request scope review for {service.title}</span>
+                        <span>View full service details</span>
                         <ArrowRightIcon className="h-3.5 w-3.5" />
+                      </Link>
+                      <Link
+                        href="/for-employers"
+                        className="text-xs font-medium text-[var(--ycs-color-muted)] hover:text-[var(--ycs-color-primary)] hover:underline underline-offset-4"
+                      >
+                        Request scope review
                       </Link>
                     </div>
                   </div>
@@ -103,14 +110,24 @@ export default function ServicesPage() {
 
         <section className="bg-[var(--ycs-color-ivory)] py-14 sm:py-16">
           <div className="mx-auto max-w-[1200px] px-5 sm:px-8">
-            <h2 className="font-display text-3xl font-semibold text-[var(--ycs-color-primary)]">
-              Primary Industry Focus
-            </h2>
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <h2 className="font-display text-3xl font-semibold text-[var(--ycs-color-primary)]">
+                Primary Industry Focus
+              </h2>
+              <Link
+                href="/industries"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ycs-color-primary)] hover:underline underline-offset-4"
+              >
+                <span>Explore all industries</span>
+                <ArrowRightIcon className="h-3.5 w-3.5" />
+              </Link>
+            </div>
             <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
               {YCS_INDUSTRIES.map((industry) => (
-                <div
+                <Link
                   key={industry.id}
-                  className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6"
+                  href={`/industries/${industry.slug}`}
+                  className="block rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6 transition-colors hover:border-[var(--ycs-color-primary)]"
                 >
                   <p className="text-xs text-[var(--ycs-color-muted)]">
                     {industry.regionFocus}
@@ -124,7 +141,7 @@ export default function ServicesPage() {
                   <p className="mt-4 border-t border-[var(--ycs-color-border)] pt-3 text-xs text-[var(--ycs-color-primary)]">
                     {industry.typicalRoles.join(" · ")}
                   </p>
-                </div>
+                </Link>
               ))}
             </div>
           </div>

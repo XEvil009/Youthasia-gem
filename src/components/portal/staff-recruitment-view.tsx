@@ -5,6 +5,8 @@ import { useState, type FormEvent } from "react";
 import type {
   ApplicationStage,
   AssignmentStatus,
+  BlogArticleCategory,
+  BlogArticleStatus,
   EmployerRequirementRecord,
   EnquiryStatus,
   InterviewMode,
@@ -20,7 +22,7 @@ import { CheckIcon } from "../icons";
 import { useWorkspaceStore } from "../workspace-store-provider";
 import { formatInr } from "./portal-helpers";
 
-type StaffTab = "recruitment" | "workforce" | "training";
+type StaffTab = "recruitment" | "workforce" | "training" | "editorial";
 
 const APPLICATION_STAGES: readonly ApplicationStage[] = [
   "Submitted",
@@ -80,6 +82,20 @@ const PARTNER_STATUSES: readonly PartnerStatus[] = [
   "Paused",
 ];
 
+const BLOG_CATEGORIES: readonly BlogArticleCategory[] = [
+  "Hiring Governance",
+  "Candidate Readiness",
+  "Workforce & Payroll",
+  "Training & Skills",
+];
+
+const BLOG_STATUSES: readonly BlogArticleStatus[] = [
+  "draft",
+  "in_review",
+  "published",
+  "archived",
+];
+
 export function StaffRecruitmentView() {
   const {
     jobs,
@@ -91,6 +107,7 @@ export function StaffRecruitmentView() {
     payrollRuns,
     trainingRegistrations,
     partners,
+    blogArticles,
     setEnquiryStatus,
     setRequirementStatus,
     setApplicationStage,
@@ -105,6 +122,8 @@ export function StaffRecruitmentView() {
     setTrainingRegStatus,
     submitPartnerReferral,
     setPartnerStatus,
+    createBlogPost,
+    setBlogStatus,
   } = useWorkspaceStore();
 
   const [activeTab, setActiveTab] = useState<StaffTab>("recruitment");
@@ -148,6 +167,15 @@ export function StaffRecruitmentView() {
   const [prtEmail, setPrtEmail] = useState("");
   const [prtRegion, setPrtRegion] = useState("Kolkata & Howrah");
   const [prtEntity, setPrtEntity] = useState("");
+
+  // Editorial & Blog CMS state
+  const [blogTitle, setBlogTitle] = useState("");
+  const [blogCategory, setBlogCategory] =
+    useState<BlogArticleCategory>("Hiring Governance");
+  const [blogSummary, setBlogSummary] = useState("");
+  const [blogBody, setBlogBody] = useState("");
+  const [blogInitialStatus, setBlogInitialStatus] =
+    useState<BlogArticleStatus>("in_review");
 
   const showSuccess = (msg: string) => {
     setErrorBanner(null);
@@ -273,6 +301,27 @@ export function StaffRecruitmentView() {
     showSuccess(`Partner referral ${res.record.referenceCode} logged.`);
   };
 
+  const handleCreateBlog = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const res = await createBlogPost({
+      title: blogTitle,
+      category: blogCategory,
+      summary: blogSummary,
+      bodyText: blogBody,
+      status: blogInitialStatus,
+    });
+    if (!res.ok) {
+      setErrorBanner(res.error);
+      return;
+    }
+    setBlogTitle("");
+    setBlogSummary("");
+    setBlogBody("");
+    showSuccess(
+      `Saved editorial article "${res.record.title}" (${res.record.status}).`,
+    );
+  };
+
   return (
     <div className="space-y-6">
       {/* Staff Sub-Tabs */}
@@ -286,6 +335,7 @@ export function StaffRecruitmentView() {
             { id: "recruitment", label: "Recruitment, Jobs & Interviews" },
             { id: "workforce", label: "Workforce Staffing & INR Payroll" },
             { id: "training", label: "Training Cohorts & Partners" },
+            { id: "editorial", label: "Editorial & Blog CMS" },
           ] as const
         ).map((tab) => (
           <button
@@ -1284,6 +1334,180 @@ export function StaffRecruitmentView() {
           </div>
         </div>
       )}
+
+      {/* TAB 4: EDITORIAL & BLOG CMS */}
+      {activeTab === "editorial" && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6 lg:col-span-5">
+            <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+              Draft Structured Article
+            </h2>
+            <p className="mt-1 text-xs text-[var(--ycs-color-muted)]">
+              Only articles marked published appear on /blog and the XML sitemap. Separate paragraphs with blank lines.
+            </p>
+            <form onSubmit={handleCreateBlog} className="mt-4 space-y-3 text-xs">
+              <div>
+                <label
+                  htmlFor="blog-title"
+                  className="block font-semibold text-[var(--ycs-color-primary)]"
+                >
+                  Article title
+                </label>
+                <input
+                  id="blog-title"
+                  type="text"
+                  required
+                  value={blogTitle}
+                  onChange={(e) => setBlogTitle(e.target.value)}
+                  placeholder="e.g. Verification Standards for Regional Plant Hiring"
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="blog-cat"
+                    className="block font-semibold text-[var(--ycs-color-primary)]"
+                  >
+                    Category
+                  </label>
+                  <select
+                    id="blog-cat"
+                    value={blogCategory}
+                    onChange={(e) =>
+                      setBlogCategory(e.target.value as BlogArticleCategory)
+                    }
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                  >
+                    {BLOG_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="blog-status"
+                    className="block font-semibold text-[var(--ycs-color-primary)]"
+                  >
+                    Initial stage
+                  </label>
+                  <select
+                    id="blog-status"
+                    value={blogInitialStatus}
+                    onChange={(e) =>
+                      setBlogInitialStatus(e.target.value as BlogArticleStatus)
+                    }
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                  >
+                    {BLOG_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="blog-summary"
+                  className="block font-semibold text-[var(--ycs-color-primary)]"
+                >
+                  Executive summary
+                </label>
+                <textarea
+                  id="blog-summary"
+                  rows={2}
+                  required
+                  value={blogSummary}
+                  onChange={(e) => setBlogSummary(e.target.value)}
+                  placeholder="Concise 1–2 sentence editorial brief (min 20 characters)"
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="blog-body"
+                  className="block font-semibold text-[var(--ycs-color-primary)]"
+                >
+                  Article body paragraphs
+                </label>
+                <textarea
+                  id="blog-body"
+                  rows={5}
+                  required
+                  value={blogBody}
+                  onChange={(e) => setBlogBody(e.target.value)}
+                  placeholder="Write plain text paragraphs separated by a blank line."
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                />
+              </div>
+              <button
+                type="submit"
+                className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
+              >
+                Save Editorial Article
+              </button>
+            </form>
+          </section>
+
+          <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white lg:col-span-7">
+            <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+              <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+                Blog &amp; Advisory Content Queue ({blogArticles.length})
+              </h2>
+            </div>
+            <div className="divide-y divide-[var(--ycs-color-border)]">
+              {blogArticles.map((article) => (
+                <div
+                  key={article.id}
+                  className="flex flex-wrap items-start justify-between gap-4 px-6 py-4 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    {article.status === "published" ? (
+                      <Link
+                        href={`/blog/${article.slug}`}
+                        className="font-semibold text-[var(--ycs-color-primary)] hover:underline underline-offset-4"
+                      >
+                        {article.title}
+                      </Link>
+                    ) : (
+                      <p className="font-semibold text-[var(--ycs-color-primary)]">
+                        {article.title}
+                      </p>
+                    )}
+                    <p className="mt-1 text-[var(--ycs-color-muted)]">
+                      {article.category} · {article.publishedAt} · {article.readTimeLabel}
+                    </p>
+                    <p className="mt-1.5 text-[var(--ycs-color-muted)]">
+                      {article.summary}
+                    </p>
+                  </div>
+                  <select
+                    aria-label={`Publication stage for ${article.title}`}
+                    value={article.status}
+                    onChange={(e) =>
+                      void setBlogStatus(
+                        article.id,
+                        e.target.value as BlogArticleStatus,
+                      )
+                    }
+                    className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold text-[var(--ycs-color-primary)]"
+                  >
+                    {BLOG_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
+

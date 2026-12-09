@@ -2,6 +2,7 @@ import {
   INITIAL_APPLICATIONS,
   INITIAL_ASSIGNMENTS,
   INITIAL_AUDIT_LOGS,
+  INITIAL_BLOG_ARTICLES,
   INITIAL_EMPLOYER_REQUIREMENTS,
   INITIAL_ENQUIRIES,
   INITIAL_INTERVIEWS,
@@ -17,6 +18,10 @@ import type {
   ApplicationStage,
   AssignmentStatus,
   AuditLogEntry,
+  BlogArticleCategory,
+  BlogArticleRecord,
+  BlogArticleStatus,
+  BlogContentBlock,
   CompensationPeriod,
   EmployerRequirementRecord,
   EmploymentType,
@@ -59,6 +64,7 @@ const globalForYcsStore = globalThis as typeof globalThis & {
   __ycsTrainingRegistrations?: TrainingRegistrationRecord[];
   __ycsPartners?: PartnerReferralRecord[];
   __ycsAuditLogs?: AuditLogEntry[];
+  __ycsBlogArticles?: BlogArticleRecord[];
 };
 
 function getJobStore(): YcsJob[] {
@@ -143,6 +149,18 @@ function getAuditStore(): AuditLogEntry[] {
     globalForYcsStore.__ycsAuditLogs = [...INITIAL_AUDIT_LOGS];
   }
   return globalForYcsStore.__ycsAuditLogs;
+}
+
+function getBlogStore(): BlogArticleRecord[] {
+  if (!globalForYcsStore.__ycsBlogArticles) {
+    globalForYcsStore.__ycsBlogArticles = INITIAL_BLOG_ARTICLES.map((item) => ({
+      ...item,
+      blocks: item.blocks.map((block) =>
+        block.type === "list" ? { ...block, items: [...block.items] } : { ...block },
+      ),
+    }));
+  }
+  return globalForYcsStore.__ycsBlogArticles;
 }
 
 const VALID_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1359,3 +1377,205 @@ export function recordAuditEvent(
 ): AuditLogEntry {
   return appendAuditLog(actorRole, action, targetRef, summary);
 }
+
+/* ==================== EDITORIAL & BLOG CMS ==================== */
+
+const ALLOWED_BLOG_CATEGORIES: readonly BlogArticleCategory[] = [
+  "Hiring Governance",
+  "Candidate Readiness",
+  "Workforce & Payroll",
+  "Training & Skills",
+];
+
+const ALLOWED_BLOG_STATUSES: readonly BlogArticleStatus[] = [
+  "draft",
+  "in_review",
+  "published",
+  "archived",
+];
+
+function slugifyBlogTitle(title: string): string {
+  const base = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 72);
+  const store = getBlogStore();
+  let candidate = base || `insight-${Date.now()}`;
+  let counter = 2;
+  while (store.some((item) => item.slug === candidate)) {
+    candidate = `${base}-${counter}`;
+    counter += 1;
+  }
+  return candidate;
+}
+
+function normalizeBlogBlocks(raw: unknown, bodyFallback: string): BlogContentBlock[] {
+  if (Array.isArray(raw)) {
+    const cleaned: BlogContentBlock[] = [];
+    for (const block of raw) {
+      if (!block || typeof block !== "object") continue;
+      const typed = block as { type?: unknown; text?: unknown; items?: unknown };
+      if (typed.type === "heading" && typeof typed.text === "string" && typed.text.trim()) {
+        cleaned.push({ type: "heading", text: typed.text.trim() });
+      } else if (
+        typed.type === "paragraph" &&
+        typeof typed.text === "string" &&
+        typed.text.trim()
+      ) {
+        cleaned.push({ type: "paragraph", text: typed.text.trim() });
+      } else if (typed.type === "list" && Array.isArray(typed.items)) {
+        const items = typed.items
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          .map((item) => item.trim());
+        if (items.length > 0) {
+          cleaned.push({ type: "list", items });
+        }
+      }
+    }
+    if (cleaned.length > 0) return cleaned;
+  }
+
+  return bodyFallback
+    .split(/\n{2,}/)
+    .map((chunk) => chunk.trim())
+    .filter((chunk) => chunk.length > 0)
+    .map((text) => ({ type: "paragraph" as const, text }));
+}
+
+export function listBlogArticles(options?: {
+  includeUnpublished?: boolean;
+}): BlogArticleRecord[] {
+  const includeUnpublished = options?.includeUnpublished === true;
+  const items = getBlogStore();
+  return includeUnpublished
+    ? [...items]
+    : items.filter((article) => article.status === "published");
+}
+
+export function getBlogArticleBySlug(
+  slug: string,
+  options?: { includeUnpublished?: boolean },
+): BlogArticleRecord | null {
+  const found = getBlogStore().find((article) => article.slug === slug);
+  if (!found) return null;
+  if (!options?.includeUnpublished && found.status !== "published") {
+    return null;
+  }
+  return found;
+}
+
+export function createBlogArticle(input: {
+  title?: unknown;
+  category?: unknown;
+  summary?: unknown;
+  bodyText?: unknown;
+  blocks?: unknown;
+  authorName?: unknown;
+  authorRole?: unknown;
+  status?: unknown;
+  featured?: unknown;
+}): { ok: true; record: BlogArticleRecord } | { ok: false; error: string } {
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  const category =
+    typeof input.category === "string"
+      ? (input.category as BlogArticleCategory)
+      : "Hiring Governance";
+  const summary = typeof input.summary === "string" ? input.summary.trim() : "";
+  const bodyText = typeof input.bodyText === "string" ? input.bodyText.trim() : "";
+  const authorName =
+    typeof input.authorName === "string" && input.authorName.trim()
+      ? input.authorName.trim()
+      : "YCS Editorial Desk";
+  const authorRole =
+    typeof input.authorRole === "string" && input.authorRole.trim()
+      ? input.authorRole.trim()
+      : "Recruitment Advisory";
+  const status =
+    typeof input.status === "string" &&
+    ALLOWED_BLOG_STATUSES.includes(input.status as BlogArticleStatus)
+      ? (input.status as BlogArticleStatus)
+      : "draft";
+
+  if (title.length < 6 || title.length > 160) {
+    return {
+      ok: false,
+      error: "Article title must be between 6 and 160 characters.",
+    };
+  }
+  if (!ALLOWED_BLOG_CATEGORIES.includes(category)) {
+    return { ok: false, error: "Selected editorial category is invalid." };
+  }
+  if (summary.length < 20 || summary.length > 400) {
+    return {
+      ok: false,
+      error: "Article summary must be between 20 and 400 characters.",
+    };
+  }
+
+  const blocks = normalizeBlogBlocks(input.blocks, bodyText);
+  if (blocks.length === 0) {
+    return {
+      ok: false,
+      error: "Please provide at least one content paragraph or structured section.",
+    };
+  }
+
+  const wordCount = blocks
+    .map((block) => (block.type === "list" ? block.items.join(" ") : block.text))
+    .join(" ")
+    .split(/\s+/)
+    .filter(Boolean).length;
+  const minutes = Math.max(1, Math.ceil(wordCount / 180));
+  const nowIso = new Date().toISOString();
+
+  const record: BlogArticleRecord = {
+    id: `blog-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    slug: slugifyBlogTitle(title),
+    title,
+    category,
+    summary,
+    authorName,
+    authorRole,
+    publishedAt: nowIso.slice(0, 10),
+    readTimeLabel: `${minutes} min read`,
+    status,
+    featured: input.featured === true,
+    blocks,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  getBlogStore().unshift(record);
+  appendAuditLog(
+    "Staff Editor",
+    "BLOG_CREATED",
+    record.slug,
+    `Created ${record.status} article "${record.title}".`,
+  );
+
+  return { ok: true, record };
+}
+
+export function updateBlogArticleStatus(
+  id: string,
+  status: BlogArticleStatus,
+  actorLabel = "Staff Editor",
+): BlogArticleRecord | null {
+  if (!ALLOWED_BLOG_STATUSES.includes(status)) return null;
+  const target = getBlogStore().find((article) => article.id === id);
+  if (!target) return null;
+  target.status = status;
+  target.updatedAt = new Date().toISOString();
+  if (status === "published") {
+    target.publishedAt = target.updatedAt.slice(0, 10);
+  }
+  appendAuditLog(
+    actorLabel,
+    "BLOG_STATUS_UPDATED",
+    target.slug,
+    `Transitioned article "${target.title}" to ${status}.`,
+  );
+  return target;
+}
+

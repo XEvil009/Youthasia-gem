@@ -294,3 +294,34 @@ export interface AuditLogEntry {
   targetRef: string;
   summary: string;
 }
+
+export type BlogArticleStatus = "draft" | "in_review" | "published" | "archived";
+
+export type BlogArticleCategory =
+  | "Hiring Governance"
+  | "Candidate Readiness"
+  | "Workforce & Payroll"
+  | "Training & Skills";
+
+export type BlogContentBlock =
+  | { type: "heading"; text: string }
+  | { type: "paragraph"; text: string }
+  | { type: "list"; items: readonly string[] };
+
+export interface BlogArticleRecord {
+  id: string;
+  slug: string;
+  title: string;
+  category: BlogArticleCategory;
+  summary: string;
+  authorName: string;
+  authorRole: string;
+  publishedAt: string;
+  readTimeLabel: string;
+  status: BlogArticleStatus;
+  featured: boolean;
+  blocks: readonly BlogContentBlock[];
+  createdAt: string;
+  updatedAt: string;
+}
+

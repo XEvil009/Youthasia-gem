@@ -10,6 +10,7 @@ import { AuthProvider } from "@/components/auth-provider";
 import { LocaleProvider } from "@/components/locale-provider";
 import { GoogleMapsRootProvider } from "@/components/maps/google-maps-provider";
 import { WorkspaceStoreProvider } from "@/components/workspace-store-provider";
+import { getSiteBaseUrl } from "@/lib/seo/structured-data";
 import "./globals.css";
 
 const cormorant = Cormorant_Garamond({
@@ -47,13 +48,30 @@ const notoDevanagari = Noto_Sans_Devanagari({
   display: "swap",
 });
 
+const DEFAULT_TITLE =
+  "Youthasia Consultancy Services | Building Workforce, Shaping Tomorrow";
+const DEFAULT_DESCRIPTION =
+  "Youthasia Consultancy Services (YCS) — Recruitment agency, executive search, staffing solutions, HR advisory, and workforce training across West Bengal and India.";
+
 export const metadata: Metadata = {
+  metadataBase: new URL(getSiteBaseUrl()),
   title: {
-    default: "Youthasia Consultancy Services | Building Workforce, Shaping Tomorrow",
+    default: DEFAULT_TITLE,
     template: "%s | Youthasia Consultancy Services",
   },
-  description:
-    "Youthasia Consultancy Services (YCS) — Recruitment agency, executive search, staffing solutions, HR advisory, and workforce training across West Bengal and India.",
+  description: DEFAULT_DESCRIPTION,
+  openGraph: {
+    type: "website",
+    locale: "en_IN",
+    siteName: "Youthasia Consultancy Services",
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+  },
 };
 
 export const viewport: Viewport = {

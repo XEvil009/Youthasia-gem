@@ -8,11 +8,13 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { YCS_JOBS } from "@/modules/platform/data";
+import { INITIAL_BLOG_ARTICLES, YCS_JOBS } from "@/modules/platform/data";
 import type {
   ApplicationStage,
   AssignmentStatus,
   AuditLogEntry,
+  BlogArticleRecord,
+  BlogArticleStatus,
   EmployerRequirementRecord,
   EnquiryRecord,
   EnquiryStatus,
@@ -116,6 +118,11 @@ interface WorkspaceStoreValue {
     input: Record<string, unknown>,
   ) => Promise<MutationResult<PartnerReferralRecord>>;
   setPartnerStatus: (id: string, status: PartnerStatus) => Promise<void>;
+  blogArticles: BlogArticleRecord[];
+  createBlogPost: (
+    input: Record<string, unknown>,
+  ) => Promise<MutationResult<BlogArticleRecord>>;
+  setBlogStatus: (id: string, status: BlogArticleStatus) => Promise<void>;
   isHydrated: boolean;
 }
 
@@ -158,6 +165,9 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
   >([]);
   const [partners, setPartners] = useState<PartnerReferralRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [blogArticles, setBlogArticles] = useState<BlogArticleRecord[]>(() =>
+    INITIAL_BLOG_ARTICLES.filter((a) => a.status === "published"),
+  );
   const [isHydrated, setIsHydrated] = useState(false);
 
   const refreshAuditLogs = useCallback(async () => {
@@ -210,13 +220,22 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       loadBookmarksAndProfile();
 
       try {
-        const jobsRes = await authFetch("/api/jobs");
+        const [jobsRes, blogRes] = await Promise.all([
+          authFetch("/api/jobs"),
+          authFetch("/api/cms/blog"),
+        ]);
         if (active && jobsRes.ok) {
           const data = (await jobsRes.json()) as { jobs?: YcsJob[] };
           if (Array.isArray(data.jobs)) setJobs(data.jobs);
         }
+        if (active && blogRes.ok) {
+          const data = (await blogRes.json()) as {
+            articles?: BlogArticleRecord[];
+          };
+          if (Array.isArray(data.articles)) setBlogArticles(data.articles);
+        }
       } catch {
-        // Retain public jobs snapshot
+        // Retain public jobs & published articles snapshot
       }
 
       if (!user) {
@@ -845,6 +864,52 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
     [authFetch, refreshAuditLogs],
   );
 
+  const createBlogPost = useCallback(
+    async (
+      input: Record<string, unknown>,
+    ): Promise<MutationResult<BlogArticleRecord>> => {
+      try {
+        const res = await authFetch("/api/cms/blog", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        const data = (await res.json()) as {
+          article?: BlogArticleRecord;
+          error?: string;
+        };
+        if (!res.ok || !data.article) {
+          return { ok: false, error: data.error ?? "Unable to save editorial article." };
+        }
+        setBlogArticles((prev) => [data.article!, ...prev]);
+        void refreshAuditLogs();
+        return { ok: true, record: data.article };
+      } catch {
+        return { ok: false, error: "Network error while saving article." };
+      }
+    },
+    [authFetch, refreshAuditLogs],
+  );
+
+  const setBlogStatus = useCallback(
+    async (id: string, status: BlogArticleStatus) => {
+      const res = await authFetch("/api/cms/blog", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { article?: BlogArticleRecord };
+      if (data.article) {
+        setBlogArticles((prev) =>
+          prev.map((item) => (item.id === id ? data.article! : item)),
+        );
+      }
+      void refreshAuditLogs();
+    },
+    [authFetch, refreshAuditLogs],
+  );
+
   return (
     <WorkspaceStoreContext.Provider
       value={{
@@ -887,6 +952,9 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         setTrainingRegStatus,
         submitPartnerReferral,
         setPartnerStatus,
+        blogArticles,
+        createBlogPost,
+        setBlogStatus,
         isHydrated,
       }}
     >

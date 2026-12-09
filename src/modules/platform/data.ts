@@ -1,5 +1,6 @@
 import type {
   AuditLogEntry,
+  BlogArticleRecord,
   EmployerRequirementRecord,
   EnquiryRecord,
   InterviewRecord,
@@ -819,4 +820,144 @@ export const INITIAL_AUDIT_LOGS: readonly AuditLogEntry[] = [
     summary: "Verified Bengal Precision Components corporate hiring mandate.",
   },
 ];
+
+export const INITIAL_BLOG_ARTICLES: readonly BlogArticleRecord[] = [
+  {
+    id: "blog-seed-1",
+    slug: "verifying-hiring-mandates-before-shortlisting",
+    title: "Verifying Hiring Mandates Before Candidate Shortlisting in West Bengal",
+    category: "Hiring Governance",
+    summary:
+      "How YCS separates employer intake from public job publication to protect applicants and establish clear contractual hiring terms upfront.",
+    authorName: "YCS Recruitment Advisory Desk",
+    authorRole: "Operations & Mandate Governance",
+    publishedAt: "2026-12-04",
+    readTimeLabel: "4 min read",
+    status: "published",
+    featured: true,
+    blocks: [
+      {
+        type: "paragraph",
+        text: "Unverified job postings waste candidate effort and erode employer credibility. At Youthasia Consultancy Services, every organization onboarding through the Employer Intake desk enters Pending Review before any role becomes visible on the public job board.",
+      },
+      {
+        type: "heading",
+        text: "Three Checks Completed Prior to Publication",
+      },
+      {
+        type: "list",
+        items: [
+          "Authorized contact verification with business email and representative sign-off.",
+          "Explicit distinction between permanent direct hiring and contract staffing supervision.",
+          "Clarity on worksite city, work mode, and compensation format in INR.",
+        ],
+      },
+      {
+        type: "paragraph",
+        text: "Once verified and approved, vacancies publish with explicit closing dates so candidates never apply to closed or stale mandates.",
+      },
+    ],
+    createdAt: "2026-12-04T09:00:00Z",
+    updatedAt: "2026-12-04T11:30:00Z",
+  },
+  {
+    id: "blog-seed-2",
+    slug: "candidate-onboarding-readiness-checklist",
+    title: "Candidate Onboarding Readiness: Documents, Notice Periods, and Transparent Screening",
+    category: "Candidate Readiness",
+    summary:
+      "What applicants across Kolkata, Howrah, and Durgapur need during initial YCS registration—and what sensitive documents stay protected until shortlist.",
+    authorName: "YCS Candidate Support Desk",
+    authorRole: "Candidate Screening & Placement",
+    publishedAt: "2026-12-06",
+    readTimeLabel: "3 min read",
+    status: "published",
+    featured: true,
+    blocks: [
+      {
+        type: "paragraph",
+        text: "Public application forms should collect only what is needed to evaluate fit safely. YCS never asks applicants to upload sensitive financial or government ID proofs during initial public browsing.",
+      },
+      {
+        type: "heading",
+        text: "Recommended Initial Profile Preparation",
+      },
+      {
+        type: "list",
+        items: [
+          "Concise CV summary highlighting verified roles, technical skills, and tools used.",
+          "Accurate current district/city and preferred work mode (on-site, hybrid, remote, or field-based).",
+          "Realistic notice period confirmation aligned with your current employment terms.",
+        ],
+      },
+      {
+        type: "paragraph",
+        text: "Every application generates a unique tracking code visible inside your Candidate Portal, alongside interview mode details and one-click withdrawal if priorities change.",
+      },
+    ],
+    createdAt: "2026-12-06T10:15:00Z",
+    updatedAt: "2026-12-06T12:00:00Z",
+  },
+  {
+    id: "blog-seed-3",
+    slug: "contract-staffing-vs-direct-placement-scope",
+    title: "Contract Staffing vs. Direct Placement: Documenting Employer-of-Record Scope",
+    category: "Workforce & Payroll",
+    summary:
+      "Why commercial organizations benefit from explicit supervision, attendance verification, and INR payroll schedules before worker mobilization.",
+    authorName: "YCS Workforce & Compliance Team",
+    authorRole: "Staffing & Payroll Administration",
+    publishedAt: "2026-12-07",
+    readTimeLabel: "5 min read",
+    status: "published",
+    featured: false,
+    blocks: [
+      {
+        type: "paragraph",
+        text: "Regional industrial plants, logistics hubs, and service offices frequently combine permanent core staff with contract operations teams. Confusion over worksite supervision or statutory payroll responsibility creates avoidable operational friction.",
+      },
+      {
+        type: "heading",
+        text: "Accountability Fields Recorded on Every Assignment",
+      },
+      {
+        type: "list",
+        items: [
+          "Explicit employer-of-record note tied to the signed master service agreement.",
+          "Worksite city, reporting schedule, and monthly gross compensation in INR.",
+          "Payable days vs. present days attendance ledger prior to GST invoice generation.",
+        ],
+      },
+      {
+        type: "paragraph",
+        text: "Maintaining structured boundaries from day one ensures workers receive timely, transparent pay calculations and corporate clients stay audit-ready.",
+      },
+    ],
+    createdAt: "2026-12-07T08:45:00Z",
+    updatedAt: "2026-12-07T14:10:00Z",
+  },
+  {
+    id: "blog-seed-4",
+    slug: "gst-payroll-cohort-curriculum-draft-review",
+    title: "Preparing Junior Accounts Teams for Monthly GST & Payroll Cycles",
+    category: "Training & Skills",
+    summary:
+      "Editorial draft reviewing upcoming Kolkata classroom workshops covering invoice matching, TDS registers, and attendance-to-payroll reconciliations.",
+    authorName: "YCS Training Faculty",
+    authorRole: "Workforce Readiness",
+    publishedAt: "2026-12-09",
+    readTimeLabel: "3 min read",
+    status: "in_review",
+    featured: false,
+    blocks: [
+      {
+        type: "paragraph",
+        text: "Draft briefing for internal editorial sign-off prior to publishing cohort dates for commerce graduates.",
+      },
+    ],
+    createdAt: "2026-12-09T09:00:00Z",
+    updatedAt: "2026-12-09T09:00:00Z",
+  },
+];
+
 

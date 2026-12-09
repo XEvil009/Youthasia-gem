@@ -60,8 +60,18 @@ export function SiteFooter() {
             </h2>
             <ul className="mt-4 space-y-2.5 text-sm">
               <li>
+                <Link href="/about" className="hover:text-white hover:underline underline-offset-4">
+                  About YCS
+                </Link>
+              </li>
+              <li>
                 <Link href="/services" className="hover:text-white hover:underline underline-offset-4">
                   {copy.nav.services}
+                </Link>
+              </li>
+              <li>
+                <Link href="/industries" className="hover:text-white hover:underline underline-offset-4">
+                  Industries
                 </Link>
               </li>
               <li>
@@ -75,7 +85,17 @@ export function SiteFooter() {
                 </Link>
               </li>
               <li>
-                <Link href="/#contact-enquiry" className="hover:text-white hover:underline underline-offset-4">
+                <Link href="/blog" className="hover:text-white hover:underline underline-offset-4">
+                  Insights &amp; Blog
+                </Link>
+              </li>
+              <li>
+                <Link href="/faq" className="hover:text-white hover:underline underline-offset-4">
+                  FAQ
+                </Link>
+              </li>
+              <li>
+                <Link href="/contact" className="hover:text-white hover:underline underline-offset-4">
                   {copy.nav.contact}
                 </Link>
               </li>
@@ -88,8 +108,28 @@ export function SiteFooter() {
             </h2>
             <ul className="mt-4 space-y-2.5 text-sm">
               <li>
+                <Link href="/for-job-seekers" className="hover:text-white hover:underline underline-offset-4">
+                  For Job Seekers
+                </Link>
+              </li>
+              <li>
                 <Link href="/for-employers" className="hover:text-white hover:underline underline-offset-4">
                   {copy.nav.forEmployers}
+                </Link>
+              </li>
+              <li>
+                <Link href="/corporate-solutions" className="hover:text-white hover:underline underline-offset-4">
+                  Corporate Solutions
+                </Link>
+              </li>
+              <li>
+                <Link href="/recruitment-process" className="hover:text-white hover:underline underline-offset-4">
+                  Recruitment Process
+                </Link>
+              </li>
+              <li>
+                <Link href="/partners" className="hover:text-white hover:underline underline-offset-4">
+                  Partners &amp; Placement Cells
                 </Link>
               </li>
               <li>
@@ -118,6 +158,11 @@ export function SiteFooter() {
               <li>
                 <Link href="/terms" className="hover:text-white hover:underline underline-offset-4">
                   Terms of Use
+                </Link>
+              </li>
+              <li>
+                <Link href="/cookie-policy" className="hover:text-white hover:underline underline-offset-4">
+                  Cookie Policy
                 </Link>
               </li>
               <li>

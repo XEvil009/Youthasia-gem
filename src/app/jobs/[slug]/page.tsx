@@ -3,8 +3,10 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { JobApplyForm } from "@/components/job-apply-form";
 import { JobSingleLocationMap } from "@/components/maps/job-single-location-map";
+import { JsonLd } from "@/components/seo/json-ld";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { buildJobPostingSchema } from "@/lib/seo/structured-data";
 import { formatJobCompensation } from "@/modules/platform/salary";
 import { listJobs } from "@/modules/platform/store";
 
@@ -16,13 +18,20 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const job = listJobs().find((item) => item.slug === slug);
+  const job = listJobs().find(
+    (item) => item.slug === slug && item.status === "Published",
+  );
   if (!job) {
     return { title: "Vacancy Not Found" };
   }
   return {
     title: `${job.title} — ${job.city}`,
     description: job.summary,
+    alternates: { canonical: `/jobs/${job.slug}` },
+    openGraph: {
+      title: `${job.title} (${job.city})`,
+      description: job.summary,
+    },
   };
 }
 
@@ -40,8 +49,11 @@ export default async function JobDetailPage({
     notFound();
   }
 
+  const jobPostingSchema = buildJobPostingSchema(job);
+
   return (
     <div className="flex min-h-screen flex-col bg-[var(--ycs-color-ivory)]">
+      <JsonLd data={jobPostingSchema} />
       <SiteHeader />
       <main className="flex-1">
         <div className="mx-auto max-w-[1200px] px-5 py-12 sm:px-8">
