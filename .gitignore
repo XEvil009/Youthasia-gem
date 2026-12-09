@@ -1,0 +1,40 @@
+# Dependencies and package-manager state
+node_modules/
+.pnpm-store/
+.npm/
+.yarn/
+
+# Next.js
+.next/
+out/
+build/
+dist/
+
+# Environment files (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Logs and diagnostics
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+.DS_Store
+
+# Test output
+coverage/
+playwright-report/
+test-results/
+
+# Local tooling
+.vercel/
+.wrangler/
+.turbo/
+tsconfig.tsbuildinfo
+.ycs-test/
+
+.open-next
+
+# YCS local runtime state and backups
+.ycs/
