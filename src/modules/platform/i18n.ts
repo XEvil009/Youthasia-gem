@@ -101,8 +101,8 @@ export const UI_COPY: Record<LocaleCode, LocalizedUiCopy> = {
       enquiryTitle: "Speak with a YCS recruitment or staffing coordinator.",
       enquiryIntro:
         "Submit a general, candidate, employer, corporate, partner, or training enquiry. Please avoid sending sensitive identity or bank documents in initial enquiries.",
-      faqKicker: "Common Questions",
-      faqTitle: "Clear answers on verification, applications, and service scope.",
+      faqKicker: "Onboarding & Governance FAQ",
+      faqTitle: "Common candidate and employer onboarding questions.",
     },
     processSteps: {
       candidate: [

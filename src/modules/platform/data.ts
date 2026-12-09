@@ -470,42 +470,88 @@ export const YCS_FAQS: readonly YcsFaqItem[] = [
     category: "Candidates",
     question: "Does Youthasia Consultancy Services charge candidates a job placement fee?",
     answer:
-      "No unapproved candidate recruitment fees are charged. Any training programme fee or optional service terms are disclosed upfront in writing prior to registration.",
+      "No unapproved candidate recruitment fees are charged. Applying to approved jobs and onboarding into the Candidate Portal is free; any optional training cohort fee is disclosed upfront in writing prior to batch registration.",
+    actionLabel: "Browse approved jobs",
+    actionHref: "/jobs",
   },
   {
     id: "faq-2",
     category: "Candidates",
-    question: "How do I know the jobs listed on YCS are genuine?",
+    question: "What details and documents are needed during candidate onboarding?",
     answer:
-      "Every vacancy on the YCS public job board must pass employer verification and vacancy authorization review before publication. Closed or expired vacancies stop accepting applications automatically.",
+      "To complete candidate onboarding, provide your contact information, current city or district, experience summary, notice period, and an updated CV summary. Sensitive identity or bank documents are never collected on initial public forms and are requested only after shortlist verification.",
+    actionLabel: "Open Candidate Profile",
+    actionHref: "/portal?role=candidate",
   },
   {
     id: "faq-3",
-    category: "Employers",
-    question: "How long does employer onboarding and vacancy approval take?",
+    category: "Candidates",
+    question: "How do I know the jobs listed on YCS are genuine?",
     answer:
-      "After you submit a hiring requirement, a YCS coordinator verifies your organization details and confirms service scope before publishing or initiating targeted sourcing. Exact timelines vary by role and documentation completeness.",
+      "Every vacancy on the YCS public job board must pass employer verification and mandate authorization review before publication. Paused, closed, or past-closing-date vacancies stop accepting applications automatically.",
+    actionLabel: "View verified vacancies",
+    actionHref: "/jobs",
   },
   {
     id: "faq-4",
-    category: "Employers",
-    question: "Is YCS always the legal employer of record for staffing engagements?",
+    category: "Candidates",
+    question: "How can I track interview schedules or withdraw an application?",
     answer:
-      "No. Contractual responsibility — including legal employer of record, supervision, payroll, and statutory compliance — is defined explicitly in each signed client agreement.",
+      "Inside the Candidate Portal, every submitted application shows its reference code and current review stage (Submitted, Recruiter Screening, Shortlisted, or Interview Scheduled) alongside scheduled video or in-person interview details. You can also withdraw an active application at any time.",
+    actionLabel: "Track my applications",
+    actionHref: "/portal?role=candidate",
   },
   {
     id: "faq-5",
+    category: "Employers",
+    question: "What organization details are required for employer onboarding?",
+    answer:
+      "Submit your company name, authorized contact person, business email and phone, target role title, headcount, work mode, city, and preferred engagement model (Permanent, Staffing, Executive Search, or Payroll). A YCS coordinator reviews and verifies credentials before activating public listings.",
+    actionLabel: "Submit hiring requirement",
+    actionHref: "/for-employers",
+  },
+  {
+    id: "faq-6",
+    category: "Employers",
+    question: "How long does employer verification and vacancy approval take?",
+    answer:
+      "Submitted mandates enter Pending Review immediately with a unique tracking code. Once YCS verifies organization details and confirms service scope, the mandate moves to Verified and Approved so it can be published directly to the job board or assigned for targeted sourcing.",
+    actionLabel: "View Employer Portal",
+    actionHref: "/portal?role=employer",
+  },
+  {
+    id: "faq-7",
+    category: "Employers",
+    question: "Is YCS always the legal employer of record for staffing engagements?",
+    answer:
+      "No. Contractual responsibility — including legal employer of record, worksite supervision, attendance verification, and statutory PF/ESI compliance — is defined explicitly in each signed client agreement and displayed on every staffing assignment record.",
+    actionLabel: "Inspect staffing scope",
+    actionHref: "/services#staffing-solutions",
+  },
+  {
+    id: "faq-8",
+    category: "Employers",
+    question: "How are shortlisting, interviews, and INR GST billing handled?",
+    answer:
+      "Vetted shortlisted profiles and coordinated interview slots appear directly inside the Employer Portal. All commercial staffing and recruitment invoices are issued in INR with 18% GST itemized and tracked through payment reconciliation.",
+    actionLabel: "Open Employer Billing",
+    actionHref: "/portal?role=employer",
+  },
+  {
+    id: "faq-9",
     category: "Services",
     question: "Does YCS currently accept applications for overseas or international jobs?",
     answer:
       "No. International recruitment is marked as a future capability and remains inactive until jurisdiction-specific licensing and legal compliance approvals are formally completed.",
   },
   {
-    id: "faq-6",
+    id: "faq-10",
     category: "Services",
-    question: "Which regions and languages does YCS currently support?",
+    question: "Which regions, compensation formats, and languages does YCS currently support?",
     answer:
-      "YCS launches with primary operations in West Bengal (Kolkata, Howrah, Durgapur, Dankuni, Siliguri) and selected Indian metro corridors, supporting English, Bengali, and Hindi.",
+      "YCS operates across West Bengal (Kolkata, Howrah, Durgapur, Dankuni, Haldia, Siliguri) and selected Indian metro corridors using INR compensation standards, supporting English, Bengali, and Hindi across public onboarding journeys.",
+    actionLabel: "Explore training cohorts",
+    actionHref: "/training",
   },
 ];
 

@@ -617,14 +617,55 @@ export function HomeView() {
         </div>
       </section>
 
-      {/* 6. Direct Enquiry & FAQ */}
+      {/* 6. Candidate & Employer Onboarding FAQ Accordion */}
+      <section
+        id="onboarding-faq"
+        className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] py-16 sm:py-20"
+      >
+        <div className="mx-auto max-w-[1200px] px-5 sm:px-8">
+          <div className="grid gap-10 lg:grid-cols-12">
+            <div className="lg:col-span-4">
+              <p className="text-xs font-semibold tracking-wider text-[var(--ycs-color-accent-ink)] uppercase">
+                {copy.sections.faqKicker}
+              </p>
+              <h2 className="mt-2 font-display text-3xl font-semibold tracking-tight text-[var(--ycs-color-primary)]">
+                {copy.sections.faqTitle}
+              </h2>
+              <p className="mt-3 text-sm leading-relaxed text-[var(--ycs-color-muted)]">
+                Review practical answers on candidate document readiness, placement fee policies, employer verification timelines, and INR GST staffing scope before submitting your onboarding request.
+              </p>
+              <div className="mt-6 flex flex-wrap gap-3">
+                <Link
+                  href="/portal?role=candidate"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap shrink-0"
+                >
+                  <span>Candidate Onboarding</span>
+                  <ArrowRightIcon className="h-3.5 w-3.5" />
+                </Link>
+                <Link
+                  href="/for-employers"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-primary)] bg-white px-4 py-2 text-xs font-semibold text-[var(--ycs-color-primary)] hover:bg-[var(--ycs-color-ivory)] whitespace-nowrap shrink-0"
+                >
+                  <span>Employer Onboarding</span>
+                </Link>
+              </div>
+            </div>
+
+            <div className="lg:col-span-8">
+              <FaqAccordion />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 7. Direct Enquiry & Regional Office Coverage */}
       <section
         id="contact-enquiry"
         className="bg-white py-16 sm:py-20"
       >
         <div className="mx-auto max-w-[1200px] px-5 sm:px-8">
           <div className="grid gap-12 lg:grid-cols-12">
-            <div className="lg:col-span-6">
+            <div className="lg:col-span-5">
               <p className="text-xs font-semibold tracking-wider text-[var(--ycs-color-accent-ink)] uppercase">
                 {copy.sections.enquiryKicker}
               </p>
@@ -634,21 +675,10 @@ export function HomeView() {
               <p className="mt-3 text-sm leading-relaxed text-[var(--ycs-color-muted)]">
                 {copy.sections.enquiryIntro}
               </p>
-              <div className="mt-6">
-                <EnquiryForm />
-              </div>
             </div>
 
-            <div className="lg:col-span-6">
-              <p className="text-xs font-semibold tracking-wider text-[var(--ycs-color-accent-ink)] uppercase">
-                {copy.sections.faqKicker}
-              </p>
-              <h2 className="mt-2 font-display text-3xl font-semibold tracking-tight text-[var(--ycs-color-primary)]">
-                {copy.sections.faqTitle}
-              </h2>
-              <div className="mt-6">
-                <FaqAccordion />
-              </div>
+            <div className="lg:col-span-7">
+              <EnquiryForm />
             </div>
           </div>
 

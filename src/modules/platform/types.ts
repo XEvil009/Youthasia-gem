@@ -92,6 +92,8 @@ export interface YcsFaqItem {
   category: "Candidates" | "Employers" | "Services";
   question: string;
   answer: string;
+  actionLabel?: string;
+  actionHref?: string;
 }
 
 export type EnquiryCategory =
