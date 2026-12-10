@@ -1,15 +1,28 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
+import type { InvoiceRecord } from "@/modules/platform/types";
 import { useAuth } from "../auth-provider";
 import { useWorkspaceStore } from "../workspace-store-provider";
+import { DocumentStatementModal } from "./document-statement-modal";
 import { formatInr, statusTone } from "./portal-helpers";
 import { SupportHelpdeskPanel } from "./support-helpdesk-panel";
 
 export function EmployerPortalView() {
   const { user } = useAuth();
-  const { requirements, jobs, applications, interviews, invoices, assignments } =
-    useWorkspaceStore();
+  const {
+    requirements,
+    jobs,
+    applications,
+    interviews,
+    invoices,
+    assignments,
+    attendanceRecords,
+    leaveRequests,
+  } = useWorkspaceStore();
+
+  const [selectedInvoice, setSelectedInvoice] = useState<InvoiceRecord | null>(null);
 
   const publishedVacancies = jobs.filter((j) => j.status === "Published");
   const shortlistedApps = applications.filter(
@@ -194,7 +207,8 @@ export function EmployerPortalView() {
                   <th className="px-6 py-2.5 font-semibold">Invoice #</th>
                   <th className="px-4 py-2.5 font-semibold">Organization</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Total (incl. GST)</th>
-                  <th className="px-6 py-2.5 font-semibold">Status</th>
+                  <th className="px-4 py-2.5 font-semibold">Status</th>
+                  <th className="px-6 py-2.5 text-right font-semibold">Statement</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--ycs-color-border)]">
@@ -209,8 +223,17 @@ export function EmployerPortalView() {
                     <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
                       {formatInr(inv.totalInr)}
                     </td>
-                    <td className={`px-6 py-3 font-semibold ${statusTone(inv.status)}`}>
+                    <td className={`px-4 py-3 font-semibold ${statusTone(inv.status)}`}>
                       {inv.status}
+                    </td>
+                    <td className="px-6 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedInvoice(inv)}
+                        className="font-semibold text-[var(--ycs-color-info)] hover:underline underline-offset-4 whitespace-nowrap"
+                      >
+                        View GST Bill
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -220,10 +243,81 @@ export function EmployerPortalView() {
         </section>
       </div>
 
+      {/* Team Attendance & Approved Leave Register */}
+      <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white">
+        <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+          <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+            Team Attendance &amp; Approved Leave ({attendanceRecords.length} entries ·{" "}
+            {leaveRequests.length} leave records)
+          </h2>
+          <p className="text-xs text-[var(--ycs-color-muted)]">
+            Organization-scoped attendance verification and scheduled leave visible after employer account activation.
+          </p>
+        </div>
+        {attendanceRecords.length === 0 && leaveRequests.length === 0 ? (
+          <p className="p-6 text-xs text-[var(--ycs-color-muted)]">
+            No staffing attendance entries recorded for your organization yet.
+          </p>
+        ) : (
+          <div className="grid gap-6 p-6 lg:grid-cols-2">
+            <div>
+              <h3 className="text-xs font-semibold tracking-wider text-[var(--ycs-color-muted)] uppercase">
+                Verified Shift Log
+              </h3>
+              <ul className="mt-3 divide-y divide-[var(--ycs-color-border)] text-xs">
+                {attendanceRecords.slice(0, 6).map((rec) => (
+                  <li key={rec.id} className="flex items-center justify-between gap-3 py-2.5">
+                    <div>
+                      <span className="font-medium text-[var(--ycs-color-primary)]">
+                        {rec.workerName}
+                      </span>
+                      <span className="block text-[var(--ycs-color-muted)]">
+                        {rec.workDate} · {rec.referenceCode}
+                      </span>
+                    </div>
+                    <span className={`font-semibold ${statusTone(rec.status)}`}>
+                      {rec.status}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div>
+              <h3 className="text-xs font-semibold tracking-wider text-[var(--ycs-color-muted)] uppercase">
+                Scheduled Leave
+              </h3>
+              <ul className="mt-3 divide-y divide-[var(--ycs-color-border)] text-xs">
+                {leaveRequests.slice(0, 6).map((lev) => (
+                  <li key={lev.id} className="flex items-center justify-between gap-3 py-2.5">
+                    <div>
+                      <span className="font-medium text-[var(--ycs-color-primary)]">
+                        {lev.workerName} · {lev.leaveType}
+                      </span>
+                      <span className="block font-mono-tabular text-[var(--ycs-color-muted)]">
+                        {lev.startDate} → {lev.endDate} ({lev.daysRequested}d)
+                      </span>
+                    </div>
+                    <span className={`font-semibold ${statusTone(lev.status)}`}>
+                      {lev.status}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+      </section>
+
       <SupportHelpdeskPanel
         requesterRole="Employer"
         defaultName={user?.fullName ?? ""}
         defaultEmail={user?.email ?? ""}
+      />
+
+      <DocumentStatementModal
+        target={selectedInvoice ? { kind: "invoice", invoice: selectedInvoice } : null}
+        onClose={() => setSelectedInvoice(null)}
       />
     </div>
   );

@@ -78,3 +78,24 @@ export function LockIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function BellIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true" {...props}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M5.5 8.5a4.5 4.5 0 0 1 9 0c0 3 1.25 4.5 1.75 5H3.75c.5-.5 1.75-2 1.75-5Zm3 5v1a1.5 1.5 0 0 0 3 0v-1"
+      />
+    </svg>
+  );
+}
+
+export function PrinterIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true" {...props}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M6 7V3.5h8V7M5.5 13H4a1.5 1.5 0 0 1-1.5-1.5v-3A1.5 1.5 0 0 1 4 7h12a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 1 16 13h-1.5M6 11.5h8v5H6v-5Z" />
+    </svg>
+  );
+}
+

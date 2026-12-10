@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 import type {
   ApplicationStage,
   AssignmentStatus,
+  AttendanceRecordStatus,
   BlogArticleCategory,
   BlogArticleStatus,
   EmployerRequirementRecord,
@@ -12,6 +13,7 @@ import type {
   InterviewMode,
   InterviewStatus,
   JobPublicationStatus,
+  LeaveRequestStatus,
   PartnerStatus,
   PayrollStatus,
   RequirementReviewStatus,
@@ -70,6 +72,22 @@ const PAYROLL_STATUSES: readonly PayrollStatus[] = [
   "Approved",
 ];
 
+const ATTENDANCE_STATUSES: readonly AttendanceRecordStatus[] = [
+  "Present",
+  "Half Day",
+  "Absent",
+  "On Leave",
+  "Pending Review",
+];
+
+const LEAVE_STATUSES: readonly LeaveRequestStatus[] = [
+  "Submitted",
+  "Under Review",
+  "Approved",
+  "Rejected",
+  "Cancelled",
+];
+
 const TRAINING_STATUSES: readonly TrainingRegistrationStatus[] = [
   "Enquiry Logged",
   "Seat Confirmed",
@@ -105,6 +123,9 @@ export function StaffRecruitmentView() {
     interviews,
     assignments,
     payrollRuns,
+    attendanceRecords,
+    leaveRequests,
+    attendanceSummaries,
     trainingRegistrations,
     partners,
     blogArticles,
@@ -119,6 +140,9 @@ export function StaffRecruitmentView() {
     setAssignmentStatus,
     createPayrollEntry,
     setPayrollStatus,
+    logAttendanceEntry,
+    setAttendanceStatus,
+    setLeaveStatus,
     setTrainingRegStatus,
     submitPartnerReferral,
     setPartnerStatus,
@@ -148,6 +172,7 @@ export function StaffRecruitmentView() {
 
   // Assignment & payroll state
   const [asgWorker, setAsgWorker] = useState("");
+  const [asgWorkerEmail, setAsgWorkerEmail] = useState("");
   const [asgClient, setAsgClient] = useState("");
   const [asgRole, setAsgRole] = useState("");
   const [asgCity, setAsgCity] = useState("Kolkata");
@@ -155,6 +180,12 @@ export function StaffRecruitmentView() {
     "Client-supervised worksite; contractual employer-of-record defined per signed MSA.",
   );
   const [asgGrossInr, setAsgGrossInr] = useState("28000");
+
+  // Attendance ledger entry state
+  const [attAsgId, setAttAsgId] = useState(assignments[0]?.id ?? "");
+  const [attWorkDate, setAttWorkDate] = useState("2026-12-09");
+  const [attStatus, setAttStatus] = useState<AttendanceRecordStatus>("Present");
+  const [attNote, setAttNote] = useState("");
 
   const [payAsgId, setPayAsgId] = useState(assignments[0]?.id ?? "");
   const [payPeriod, setPayPeriod] = useState("December 2026");
@@ -249,6 +280,7 @@ export function StaffRecruitmentView() {
     e.preventDefault();
     const res = await createStaffingAssignment({
       workerName: asgWorker,
+      workerEmail: asgWorkerEmail,
       clientOrganization: asgClient,
       roleTitle: asgRole,
       worksiteCity: asgCity,
@@ -260,15 +292,40 @@ export function StaffRecruitmentView() {
       return;
     }
     setAsgWorker("");
+    setAsgWorkerEmail("");
     setAsgClient("");
     setAsgRole("");
     showSuccess(`Staffing assignment ${res.record.referenceCode} created.`);
   };
 
+  const handleRecordAttendance = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const res = await logAttendanceEntry({
+      assignmentId: attAsgId || assignments[0]?.id,
+      workDate: attWorkDate,
+      status: attStatus,
+      source: "Staff Entry",
+      note: attNote,
+    });
+    if (!res.ok) {
+      setErrorBanner(res.error);
+      return;
+    }
+    setAttNote("");
+    showSuccess(
+      `Logged ${res.record.status} (${res.record.referenceCode}) for ${res.record.workerName}.`,
+    );
+  };
+
+  const activePayrollAssignmentId = payAsgId || assignments[0]?.id || "";
+  const activeAttendanceSummary = attendanceSummaries.find(
+    (s) => s.assignmentId === activePayrollAssignmentId,
+  );
+
   const handleCreatePayroll = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const res = await createPayrollEntry({
-      assignmentId: payAsgId || assignments[0]?.id,
+      assignmentId: activePayrollAssignmentId,
       periodLabel: payPeriod,
       payableDays: Number(payPayableDays),
       presentDays: Number(payPresentDays),
@@ -280,6 +337,24 @@ export function StaffRecruitmentView() {
     }
     showSuccess(
       `Prepared payroll ${res.record.referenceCode} (Net ${formatInr(res.record.netPayableInr)}).`,
+    );
+  };
+
+  const handlePreparePayrollFromAttendance = async () => {
+    const res = await createPayrollEntry({
+      assignmentId: activePayrollAssignmentId,
+      periodLabel: payPeriod,
+      payableDays: Number(payPayableDays),
+      deductionsInr: Number(payDeductionsInr),
+      useAttendanceLedger: true,
+    });
+    if (!res.ok) {
+      setErrorBanner(res.error);
+      return;
+    }
+    setPayPresentDays(String(res.record.presentDays));
+    showSuccess(
+      `Prepared verified-attendance payroll ${res.record.referenceCode} (${res.record.presentDays}/${res.record.payableDays}d · Net ${formatInr(res.record.netPayableInr)}).`,
     );
   };
 
@@ -889,18 +964,31 @@ export function StaffRecruitmentView() {
                     />
                   </div>
                   <div>
-                    <label htmlFor="asg-c" className="block font-semibold text-[var(--ycs-color-primary)]">
-                      Client organization
+                    <label htmlFor="asg-email" className="block font-semibold text-[var(--ycs-color-primary)]">
+                      Worker email (optional self-service)
                     </label>
                     <input
-                      id="asg-c"
-                      type="text"
-                      required
-                      value={asgClient}
-                      onChange={(e) => setAsgClient(e.target.value)}
+                      id="asg-email"
+                      type="email"
+                      value={asgWorkerEmail}
+                      onChange={(e) => setAsgWorkerEmail(e.target.value)}
+                      placeholder="worker@example.org"
                       className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
                     />
                   </div>
+                </div>
+                <div>
+                  <label htmlFor="asg-c" className="block font-semibold text-[var(--ycs-color-primary)]">
+                    Client organization
+                  </label>
+                  <input
+                    id="asg-c"
+                    type="text"
+                    required
+                    value={asgClient}
+                    onChange={(e) => setAsgClient(e.target.value)}
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                  />
                 </div>
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div>
@@ -1008,6 +1096,222 @@ export function StaffRecruitmentView() {
             </section>
           </div>
 
+          {/* HR Attendance Ledger & Leave Approval Queue */}
+          <div className="grid gap-6 lg:grid-cols-12">
+            <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6 lg:col-span-4">
+              <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+                Log Shift Attendance
+              </h2>
+              <p className="mt-1 text-xs text-[var(--ycs-color-muted)]">
+                Verified Present, Half Day, and approved Paid Leave days feed directly into INR payroll preparation.
+              </p>
+              <form onSubmit={handleRecordAttendance} className="mt-4 space-y-3 text-xs">
+                <div>
+                  <label htmlFor="att-asg" className="block font-semibold text-[var(--ycs-color-primary)]">
+                    Assignment
+                  </label>
+                  <select
+                    id="att-asg"
+                    value={attAsgId || assignments[0]?.id || ""}
+                    onChange={(e) => setAttAsgId(e.target.value)}
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                  >
+                    {assignments.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.workerName} ({a.clientOrganization})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="att-date" className="block font-semibold text-[var(--ycs-color-primary)]">
+                      Work date
+                    </label>
+                    <input
+                      id="att-date"
+                      type="date"
+                      required
+                      value={attWorkDate}
+                      onChange={(e) => setAttWorkDate(e.target.value)}
+                      className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="att-status" className="block font-semibold text-[var(--ycs-color-primary)]">
+                      Status
+                    </label>
+                    <select
+                      id="att-status"
+                      value={attStatus}
+                      onChange={(e) => setAttStatus(e.target.value as AttendanceRecordStatus)}
+                      className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1.5"
+                    >
+                      {ATTENDANCE_STATUSES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="att-note" className="block font-semibold text-[var(--ycs-color-primary)]">
+                    Shift verification note
+                  </label>
+                  <input
+                    id="att-note"
+                    type="text"
+                    value={attNote}
+                    onChange={(e) => setAttNote(e.target.value)}
+                    placeholder="e.g. Supervisor sheet verified"
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
+                >
+                  Log Attendance Entry
+                </button>
+              </form>
+            </section>
+
+            <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white lg:col-span-8">
+              <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+                <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+                  Attendance Ledger ({attendanceRecords.length})
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] text-[var(--ycs-color-muted)]">
+                      <th className="px-6 py-3 font-semibold">Ref &amp; Date</th>
+                      <th className="px-4 py-3 font-semibold">Worker</th>
+                      <th className="px-4 py-3 font-semibold">Source &amp; Note</th>
+                      <th className="px-6 py-3 font-semibold">Verification</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--ycs-color-border)]">
+                    {attendanceRecords.map((rec) => (
+                      <tr key={rec.id}>
+                        <td className="px-6 py-3 font-mono-tabular text-[var(--ycs-color-primary)]">
+                          <span className="block font-semibold">{rec.referenceCode}</span>
+                          <span className="text-[var(--ycs-color-muted)]">{rec.workDate}</span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="block font-medium text-[var(--ycs-color-primary)]">
+                            {rec.workerName}
+                          </span>
+                          <span className="text-[var(--ycs-color-muted)]">
+                            {rec.clientOrganization}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-[var(--ycs-color-muted)]">
+                          <span className="block font-medium text-[var(--ycs-color-text)]">
+                            {rec.source}
+                          </span>
+                          <span>{rec.note}</span>
+                        </td>
+                        <td className="px-6 py-3">
+                          <select
+                            aria-label={`Attendance status for ${rec.referenceCode}`}
+                            value={rec.status}
+                            onChange={(e) =>
+                              void setAttendanceStatus(
+                                rec.id,
+                                e.target.value as AttendanceRecordStatus,
+                              )
+                            }
+                            className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold text-[var(--ycs-color-primary)]"
+                          >
+                            {ATTENDANCE_STATUSES.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white">
+            <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+              <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+                Leave Approval Queue ({leaveRequests.length})
+              </h2>
+              <p className="text-xs text-[var(--ycs-color-muted)]">
+                Approving paid leave automatically credits an On Leave ledger entry and updates payable payroll days. Approved payroll cycles remain immutable.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] text-[var(--ycs-color-muted)]">
+                    <th className="px-6 py-3 font-semibold">Reference</th>
+                    <th className="px-4 py-3 font-semibold">Worker &amp; Organization</th>
+                    <th className="px-4 py-3 font-semibold">Leave Window</th>
+                    <th className="px-4 py-3 font-semibold">Type &amp; Summary</th>
+                    <th className="px-6 py-3 font-semibold">Decision</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--ycs-color-border)]">
+                  {leaveRequests.map((lev) => (
+                    <tr key={lev.id}>
+                      <td className="px-6 py-3 font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                        {lev.referenceCode}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="block font-medium text-[var(--ycs-color-primary)]">
+                          {lev.workerName}
+                        </span>
+                        <span className="text-[var(--ycs-color-muted)]">
+                          {lev.clientOrganization}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-mono-tabular text-[var(--ycs-color-muted)]">
+                        {lev.startDate} → {lev.endDate} ({lev.daysRequested}d)
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="block font-medium text-[var(--ycs-color-primary)]">
+                          {lev.leaveType}
+                        </span>
+                        <span className="text-[var(--ycs-color-muted)]">
+                          {lev.reasonSummary}
+                        </span>
+                      </td>
+                      <td className="px-6 py-3">
+                        <select
+                          aria-label={`Leave status for ${lev.referenceCode}`}
+                          value={lev.status}
+                          onChange={(e) =>
+                            void setLeaveStatus(
+                              lev.id,
+                              e.target.value as LeaveRequestStatus,
+                            )
+                          }
+                          className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold text-[var(--ycs-color-primary)]"
+                        >
+                          {LEAVE_STATUSES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
           {/* INR Payroll Preparation */}
           <div className="grid gap-6 lg:grid-cols-12">
             <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6 lg:col-span-4">
@@ -1021,7 +1325,7 @@ export function StaffRecruitmentView() {
                   </label>
                   <select
                     id="pay-asg"
-                    value={payAsgId}
+                    value={activePayrollAssignmentId}
                     onChange={(e) => setPayAsgId(e.target.value)}
                     className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
                   >
@@ -1032,6 +1336,18 @@ export function StaffRecruitmentView() {
                     ))}
                   </select>
                 </div>
+                {activeAttendanceSummary && (
+                  <div className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-3">
+                    <p className="font-semibold text-[var(--ycs-color-primary)]">
+                      Verified Ledger ({activeAttendanceSummary.periodLabel})
+                    </p>
+                    <p className="mt-1 font-mono-tabular text-[var(--ycs-color-muted)]">
+                      Worked: {activeAttendanceSummary.presentUnits}d · Paid leave:{" "}
+                      {activeAttendanceSummary.approvedPaidLeaveDays}d · Payable:{" "}
+                      {activeAttendanceSummary.effectivePayablePresentDays}d
+                    </p>
+                  </div>
+                )}
                 <div>
                   <label htmlFor="pay-period" className="block font-semibold text-[var(--ycs-color-primary)]">
                     Pay period
@@ -1064,6 +1380,7 @@ export function StaffRecruitmentView() {
                     <input
                       id="pay-present"
                       type="number"
+                      step="0.5"
                       value={payPresentDays}
                       onChange={(e) => setPayPresentDays(e.target.value)}
                       className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1.5"
@@ -1082,12 +1399,21 @@ export function StaffRecruitmentView() {
                     />
                   </div>
                 </div>
-                <button
-                  type="submit"
-                  className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
-                >
-                  Calculate &amp; Add Draft
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handlePreparePayrollFromAttendance()}
+                    className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-primary)] bg-white px-3 py-2 font-semibold text-[var(--ycs-color-primary)] hover:bg-[var(--ycs-color-surface)] whitespace-nowrap"
+                  >
+                    Prepare from Verified Ledger
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
+                  >
+                    Calculate &amp; Add Draft
+                  </button>
+                </div>
               </form>
             </section>
 
@@ -1119,9 +1445,14 @@ export function StaffRecruitmentView() {
                           <span className="block font-medium text-[var(--ycs-color-primary)]">
                             {run.workerName}
                           </span>
-                          <span className="text-[var(--ycs-color-muted)]">
+                          <span className="block text-[var(--ycs-color-muted)]">
                             {run.periodLabel} · {run.clientOrganization}
                           </span>
+                          {run.attendanceSourceNote && (
+                            <span className="block text-[11px] text-[var(--ycs-color-success)]">
+                              {run.attendanceSourceNote}
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-right font-mono-tabular text-[var(--ycs-color-muted)]">
                           {run.presentDays}/{run.payableDays} d

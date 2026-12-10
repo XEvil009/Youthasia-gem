@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { CookiePreferencesPanel } from "@/components/cookie-consent-provider";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 
@@ -57,6 +58,10 @@ export default function CookiePolicyPage() {
             </Link>
             .
           </p>
+        </div>
+
+        <div className="mt-8">
+          <CookiePreferencesPanel />
         </div>
       </main>
       <SiteFooter />

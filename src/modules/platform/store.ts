@@ -1,12 +1,16 @@
 import {
   INITIAL_APPLICATIONS,
   INITIAL_ASSIGNMENTS,
+  INITIAL_ATTENDANCE_RECORDS,
   INITIAL_AUDIT_LOGS,
   INITIAL_BLOG_ARTICLES,
   INITIAL_EMPLOYER_REQUIREMENTS,
   INITIAL_ENQUIRIES,
   INITIAL_INTERVIEWS,
   INITIAL_INVOICES,
+  INITIAL_LEAVE_REQUESTS,
+  INITIAL_NOTIFICATIONS,
+  INITIAL_OUTBOX_EVENTS,
   INITIAL_PARTNERS,
   INITIAL_PAYROLL_RUNS,
   INITIAL_SUPPORT_TICKETS,
@@ -16,7 +20,11 @@ import {
 } from "./data";
 import type {
   ApplicationStage,
+  AssignmentAttendanceSummary,
   AssignmentStatus,
+  AttendanceLedgerRecord,
+  AttendanceRecordStatus,
+  AttendanceSource,
   AuditLogEntry,
   BlogArticleCategory,
   BlogArticleRecord,
@@ -29,6 +37,7 @@ import type {
   EnquiryRecord,
   EnquiryStatus,
   ExperienceLevel,
+  InAppNotificationRecord,
   InterviewMode,
   InterviewRecord,
   InterviewStatus,
@@ -36,11 +45,21 @@ import type {
   InvoiceStatus,
   JobApplicationRecord,
   JobPublicationStatus,
+  LeaveRequestRecord,
+  LeaveRequestStatus,
+  LeaveType,
+  NotificationCategory,
+  NotificationPreferenceRecord,
+  NotificationPriority,
+  OutboxEventRecord,
   PartnerReferralRecord,
   PartnerStatus,
   PayrollRecord,
   PayrollStatus,
+  PortalSearchDomain,
+  PortalSearchResult,
   RequirementReviewStatus,
+  SearchSessionScope,
   StaffingAssignmentRecord,
   SupportTicketCategory,
   SupportTicketRecord,
@@ -58,6 +77,8 @@ const globalForYcsStore = globalThis as typeof globalThis & {
   __ycsEmployerRequirements?: EmployerRequirementRecord[];
   __ycsInterviews?: InterviewRecord[];
   __ycsAssignments?: StaffingAssignmentRecord[];
+  __ycsAttendanceRecords?: AttendanceLedgerRecord[];
+  __ycsLeaveRequests?: LeaveRequestRecord[];
   __ycsPayrollRuns?: PayrollRecord[];
   __ycsInvoices?: InvoiceRecord[];
   __ycsSupportTickets?: SupportTicketRecord[];
@@ -65,6 +86,9 @@ const globalForYcsStore = globalThis as typeof globalThis & {
   __ycsPartners?: PartnerReferralRecord[];
   __ycsAuditLogs?: AuditLogEntry[];
   __ycsBlogArticles?: BlogArticleRecord[];
+  __ycsNotifications?: InAppNotificationRecord[];
+  __ycsNotificationPrefs?: Record<string, NotificationPreferenceRecord>;
+  __ycsOutboxEvents?: OutboxEventRecord[];
 };
 
 function getJobStore(): YcsJob[] {
@@ -107,6 +131,20 @@ function getAssignmentStore(): StaffingAssignmentRecord[] {
     globalForYcsStore.__ycsAssignments = [...INITIAL_ASSIGNMENTS];
   }
   return globalForYcsStore.__ycsAssignments;
+}
+
+function getAttendanceStore(): AttendanceLedgerRecord[] {
+  if (!globalForYcsStore.__ycsAttendanceRecords) {
+    globalForYcsStore.__ycsAttendanceRecords = [...INITIAL_ATTENDANCE_RECORDS];
+  }
+  return globalForYcsStore.__ycsAttendanceRecords;
+}
+
+function getLeaveStore(): LeaveRequestRecord[] {
+  if (!globalForYcsStore.__ycsLeaveRequests) {
+    globalForYcsStore.__ycsLeaveRequests = [...INITIAL_LEAVE_REQUESTS];
+  }
+  return globalForYcsStore.__ycsLeaveRequests;
 }
 
 function getPayrollStore(): PayrollRecord[] {
@@ -161,6 +199,27 @@ function getBlogStore(): BlogArticleRecord[] {
     }));
   }
   return globalForYcsStore.__ycsBlogArticles;
+}
+
+function getNotificationStore(): InAppNotificationRecord[] {
+  if (!globalForYcsStore.__ycsNotifications) {
+    globalForYcsStore.__ycsNotifications = INITIAL_NOTIFICATIONS.map((item) => ({ ...item }));
+  }
+  return globalForYcsStore.__ycsNotifications;
+}
+
+function getNotificationPrefStore(): Record<string, NotificationPreferenceRecord> {
+  if (!globalForYcsStore.__ycsNotificationPrefs) {
+    globalForYcsStore.__ycsNotificationPrefs = {};
+  }
+  return globalForYcsStore.__ycsNotificationPrefs;
+}
+
+function getOutboxStore(): OutboxEventRecord[] {
+  if (!globalForYcsStore.__ycsOutboxEvents) {
+    globalForYcsStore.__ycsOutboxEvents = INITIAL_OUTBOX_EVENTS.map((item) => ({ ...item }));
+  }
+  return globalForYcsStore.__ycsOutboxEvents;
 }
 
 const VALID_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -240,6 +299,84 @@ function appendAuditLog(
   };
   getAuditStore().unshift(entry);
   return entry;
+}
+
+function isPreferenceEnabledForCategory(
+  prefs: NotificationPreferenceRecord,
+  category: NotificationCategory,
+): boolean {
+  if (category === "SECURITY" || category === "SYSTEM") return true;
+  if (category === "RECRUITMENT" || category === "EMPLOYER") {
+    return prefs.recruitmentUpdates;
+  }
+  if (category === "HR" || category === "STAFFING") {
+    return prefs.hrPayrollUpdates;
+  }
+  if (category === "PAYROLL_FINANCE") {
+    return prefs.billingNotices && prefs.hrPayrollUpdates ? true : prefs.billingNotices || prefs.hrPayrollUpdates;
+  }
+  if (category === "TRAINING") {
+    return prefs.trainingNotices;
+  }
+  return true;
+}
+
+function dispatchNotificationEvent(input: {
+  eventType: string;
+  category: NotificationCategory;
+  priority?: NotificationPriority;
+  title: string;
+  message: string;
+  relatedRef: string;
+  targetHref?: string;
+  recipientEmail?: string;
+  recipientRole?: "candidate" | "employer" | "staff" | "admin";
+  recipientOrg?: string;
+  recipientScopeLabel: string;
+  outboxSummary: string;
+}): void {
+  const nowIso = new Date().toISOString();
+  const cleanEmail = input.recipientEmail?.trim().toLowerCase();
+
+  let shouldCreateInApp = true;
+  if (cleanEmail) {
+    const prefs = getNotificationPreferences(cleanEmail);
+    if (!isPreferenceEnabledForCategory(prefs, input.category)) {
+      shouldCreateInApp = false;
+    }
+  }
+
+  if (shouldCreateInApp) {
+    const notification: InAppNotificationRecord = {
+      id: `ntf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      referenceCode: nextReferenceCode("YCS-NTF"),
+      ...(cleanEmail ? { recipientEmail: cleanEmail } : {}),
+      ...(input.recipientRole ? { recipientRole: input.recipientRole } : {}),
+      ...(input.recipientOrg ? { recipientOrg: input.recipientOrg } : {}),
+      category: input.category,
+      priority: input.priority ?? "normal",
+      title: input.title,
+      message: input.message,
+      targetHref: input.targetHref ?? "/portal",
+      relatedRef: input.relatedRef,
+      isRead: false,
+      createdAt: nowIso,
+    };
+    getNotificationStore().unshift(notification);
+  }
+
+  const outboxEntry: OutboxEventRecord = {
+    id: `out-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    eventType: input.eventType,
+    category: input.category,
+    targetRef: input.relatedRef,
+    recipientScope: input.recipientScopeLabel,
+    channel: "in_app",
+    deliveryStatus: shouldCreateInApp ? "DELIVERED_IN_APP" : "QUEUED_ADAPTER",
+    summary: input.outboxSummary,
+    createdAt: nowIso,
+  };
+  getOutboxStore().unshift(outboxEntry);
 }
 
 function slugifyTitle(title: string, city: string): string {
@@ -651,6 +788,17 @@ export function updateApplicationStage(
     target.referenceCode,
     `Updated ${target.candidateName}'s application stage to ${stage}.`,
   );
+  dispatchNotificationEvent({
+    eventType: "APPLICATION_STAGE_UPDATED",
+    category: "RECRUITMENT",
+    priority: stage === "Shortlisted" || stage === "Interview Scheduled" ? "high" : "normal",
+    title: `Application ${target.referenceCode} — ${stage}`,
+    message: `Your application for ${target.jobTitle} (${target.employerDisplay}) moved to ${stage}.`,
+    relatedRef: target.referenceCode,
+    recipientEmail: target.candidateEmail,
+    recipientScopeLabel: "Candidate Applicant",
+    outboxSummary: `Sent stage update (${stage}) for application ${target.referenceCode}.`,
+  });
   return target;
 }
 
@@ -767,6 +915,19 @@ export function updateEmployerRequirementStatus(
     target.referenceCode,
     `Updated ${target.organizationName} mandate (${target.referenceCode}) to ${status}.`,
   );
+  dispatchNotificationEvent({
+    eventType: "REQUIREMENT_STATUS_UPDATED",
+    category: "EMPLOYER",
+    priority: status === "Approved" ? "high" : "normal",
+    title: `Hiring Mandate ${target.referenceCode} — ${status}`,
+    message: `Mandate for ${target.roleTitle} (${target.organizationName}) is now ${status}.`,
+    relatedRef: target.referenceCode,
+    recipientEmail: target.contactEmail,
+    recipientRole: "employer",
+    recipientOrg: target.organizationName,
+    recipientScopeLabel: "Employer Organization",
+    outboxSummary: `Notified client on mandate ${target.referenceCode} status (${status}).`,
+  });
   return target;
 }
 
@@ -838,6 +999,19 @@ export function createInterview(input: {
     record.referenceCode,
     `Scheduled ${record.mode} for ${record.candidateName} (${application.referenceCode}).`,
   );
+  dispatchNotificationEvent({
+    eventType: "INTERVIEW_SCHEDULED",
+    category: "RECRUITMENT",
+    priority: "high",
+    title: `Interview Scheduled — ${record.jobTitle}`,
+    message: `${record.mode} scheduled for ${record.scheduledAt.replace("T", " ")} (${record.referenceCode}).`,
+    relatedRef: record.referenceCode,
+    recipientEmail: application.candidateEmail,
+    recipientRole: "employer",
+    recipientOrg: record.employerDisplay,
+    recipientScopeLabel: "Candidate & Client",
+    outboxSummary: `Dispatched interview schedule notice ${record.referenceCode}.`,
+  });
 
   return { ok: true, record };
 }
@@ -869,6 +1043,7 @@ export function listAssignments(): StaffingAssignmentRecord[] {
 
 export function createAssignment(input: {
   workerName?: unknown;
+  workerEmail?: unknown;
   clientOrganization?: unknown;
   roleTitle?: unknown;
   worksiteCity?: unknown;
@@ -877,6 +1052,8 @@ export function createAssignment(input: {
   monthlyGrossInr?: unknown;
 }): { ok: true; record: StaffingAssignmentRecord } | { ok: false; error: string } {
   const workerName = typeof input.workerName === "string" ? input.workerName.trim() : "";
+  const workerEmailRaw =
+    typeof input.workerEmail === "string" ? input.workerEmail.trim().toLowerCase() : "";
   const clientOrganization =
     typeof input.clientOrganization === "string" ? input.clientOrganization.trim() : "";
   const roleTitle = typeof input.roleTitle === "string" ? input.roleTitle.trim() : "";
@@ -894,6 +1071,9 @@ export function createAssignment(input: {
 
   if (workerName.length < 2) {
     return { ok: false, error: "Worker name is required." };
+  }
+  if (workerEmailRaw && !VALID_EMAIL_RE.test(workerEmailRaw)) {
+    return { ok: false, error: "Please enter a valid worker email address or leave it blank." };
   }
   if (clientOrganization.length < 2) {
     return { ok: false, error: "Client organization name is required." };
@@ -918,6 +1098,7 @@ export function createAssignment(input: {
     id: `asg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     referenceCode: nextReferenceCode("YCS-ASG"),
     workerName,
+    ...(workerEmailRaw ? { workerEmail: workerEmailRaw } : {}),
     clientOrganization,
     roleTitle,
     worksiteCity,
@@ -964,6 +1145,7 @@ export function createPayrollRun(input: {
   payableDays?: unknown;
   presentDays?: unknown;
   deductionsInr?: unknown;
+  useAttendanceLedger?: unknown;
 }): { ok: true; record: PayrollRecord } | { ok: false; error: string } {
   const assignmentId =
     typeof input.assignmentId === "string" ? input.assignmentId.trim() : "";
@@ -977,20 +1159,47 @@ export function createPayrollRun(input: {
       ? input.periodLabel.trim()
       : "December 2026";
   const payableDays = Number(input.payableDays);
-  const presentDays = Number(input.presentDays);
   const deductionsInr = Number(input.deductionsInr ?? 0);
+  const useAttendanceLedger = input.useAttendanceLedger === true;
 
   if (!Number.isInteger(payableDays) || payableDays < 1 || payableDays > 31) {
     return { ok: false, error: "Payable days must be between 1 and 31." };
   }
-  if (!Number.isInteger(presentDays) || presentDays < 0 || presentDays > payableDays) {
-    return { ok: false, error: "Present days cannot exceed payable days." };
+
+  let presentDays = Number(input.presentDays);
+  let attendanceSourceNote: string | undefined;
+
+  if (useAttendanceLedger) {
+    const summary = summarizeAssignmentAttendance(
+      assignment.id,
+      periodLabel,
+      payableDays,
+    );
+    presentDays = summary.effectivePayablePresentDays;
+    attendanceSourceNote = `Attendance ledger: ${summary.presentUnits} worked + ${summary.approvedPaidLeaveDays} paid leave day(s)`;
   }
+
+  const normalizedHalfDays = Math.round(presentDays * 2);
+  if (
+    !Number.isFinite(presentDays) ||
+    Math.abs(presentDays * 2 - normalizedHalfDays) > 0.001 ||
+    presentDays < 0 ||
+    presentDays > payableDays
+  ) {
+    return {
+      ok: false,
+      error: "Present days must be in 0.5-day increments and cannot exceed payable days.",
+    };
+  }
+  const cleanPresentDays = normalizedHalfDays / 2;
+
   if (!Number.isFinite(deductionsInr) || deductionsInr < 0) {
     return { ok: false, error: "Deductions must be zero or positive." };
   }
 
-  const proratedGross = Math.round((assignment.monthlyGrossInr * presentDays) / payableDays);
+  const proratedGross = Math.round(
+    (assignment.monthlyGrossInr * cleanPresentDays) / payableDays,
+  );
   const cleanDeductions = Math.round(deductionsInr);
   const netPayableInr = Math.max(0, proratedGross - cleanDeductions);
 
@@ -1002,11 +1211,12 @@ export function createPayrollRun(input: {
     clientOrganization: assignment.clientOrganization,
     periodLabel,
     payableDays,
-    presentDays,
+    presentDays: cleanPresentDays,
     grossInr: proratedGross,
     deductionsInr: cleanDeductions,
     netPayableInr,
     status: "Draft",
+    ...(attendanceSourceNote ? { attendanceSourceNote } : {}),
   };
 
   getPayrollStore().unshift(record);
@@ -1014,7 +1224,7 @@ export function createPayrollRun(input: {
     "Payroll Operations",
     "PAYROLL_PREPARED",
     record.referenceCode,
-    `Prepared ${record.periodLabel} INR payroll for ${record.workerName} (Net INR ${record.netPayableInr}).`,
+    `Prepared ${record.periodLabel} INR payroll for ${record.workerName} (${record.presentDays}/${record.payableDays}d, Net INR ${record.netPayableInr}).`,
   );
 
   return { ok: true, record };
@@ -1033,6 +1243,22 @@ export function updatePayrollStatus(
     target.referenceCode,
     `Marked payroll record ${target.referenceCode} as ${status}.`,
   );
+  if (status === "Verified" || status === "Approved") {
+    const asg = getAssignmentStore().find((item) => item.id === target.assignmentId);
+    if (asg?.workerEmail) {
+      dispatchNotificationEvent({
+        eventType: status === "Approved" ? "PAYROLL_APPROVED" : "PAYROLL_VERIFIED",
+        category: "PAYROLL_FINANCE",
+        priority: "normal",
+        title: `${target.periodLabel} INR Payslip ${status}`,
+        message: `Payroll statement ${target.referenceCode} (${target.clientOrganization}) is ${status.toLowerCase()} and ready for review.`,
+        relatedRef: target.referenceCode,
+        recipientEmail: asg.workerEmail,
+        recipientScopeLabel: "Assigned Worker",
+        outboxSummary: `Notified deployed worker of ${status} payslip ${target.referenceCode}.`,
+      });
+    }
+  }
   return target;
 }
 
@@ -1094,6 +1320,18 @@ export function createInvoice(input: {
     record.invoiceNumber,
     `Issued GST invoice INR ${record.totalInr} to ${record.clientOrganization}.`,
   );
+  dispatchNotificationEvent({
+    eventType: "INVOICE_ISSUED",
+    category: "PAYROLL_FINANCE",
+    priority: "high",
+    title: `GST Invoice ${record.invoiceNumber} Issued`,
+    message: `INR ${record.totalInr.toLocaleString("en-IN")} (incl. 18% GST) due on ${record.dueDate}.`,
+    relatedRef: record.invoiceNumber,
+    recipientRole: "employer",
+    recipientOrg: record.clientOrganization,
+    recipientScopeLabel: "Client Organization",
+    outboxSummary: `Issued billing alert for GST invoice ${record.invoiceNumber}.`,
+  });
 
   return { ok: true, record };
 }
@@ -1116,6 +1354,20 @@ export function updateInvoice(
       target.paymentReference ? ` (Ref: ${target.paymentReference})` : ""
     }.`,
   );
+  if (updates.status === "Paid" || updates.status === "Overdue") {
+    dispatchNotificationEvent({
+      eventType: updates.status === "Paid" ? "INVOICE_PAID" : "INVOICE_OVERDUE",
+      category: "PAYROLL_FINANCE",
+      priority: updates.status === "Overdue" ? "urgent" : "normal",
+      title: `Invoice ${target.invoiceNumber} — ${target.status}`,
+      message: `Invoice ${target.invoiceNumber} for ${target.clientOrganization} is marked ${target.status}.`,
+      relatedRef: target.invoiceNumber,
+      recipientRole: "employer",
+      recipientOrg: target.clientOrganization,
+      recipientScopeLabel: "Client Organization",
+      outboxSummary: `Dispatched invoice ${updates.status.toLowerCase()} notice for ${target.invoiceNumber}.`,
+    });
+  }
   return target;
 }
 
@@ -1206,6 +1458,19 @@ export function updateSupportTicket(
     target.ticketCode,
     `Updated support ticket ${target.ticketCode} to ${target.status}.`,
   );
+  dispatchNotificationEvent({
+    eventType: "SUPPORT_TICKET_UPDATED",
+    category: "SUPPORT",
+    priority: "normal",
+    title: `Support Ticket ${target.ticketCode} — ${target.status}`,
+    message: target.staffReply
+      ? `Coordinator replied: ${target.staffReply.slice(0, 140)}`
+      : `Ticket status updated to ${target.status}.`,
+    relatedRef: target.ticketCode,
+    recipientEmail: target.requesterEmail,
+    recipientScopeLabel: `${target.requesterRole} Requester`,
+    outboxSummary: `Notified ${target.requesterRole} on ticket ${target.ticketCode} (${target.status}).`,
+  });
   return target;
 }
 
@@ -1286,6 +1551,17 @@ export function updateTrainingRegistrationStatus(
     target.referenceCode,
     `Updated training registration ${target.referenceCode} to ${status}.`,
   );
+  dispatchNotificationEvent({
+    eventType: "TRAINING_STATUS_UPDATED",
+    category: "TRAINING",
+    priority: "normal",
+    title: `Training Cohort ${target.referenceCode} — ${status}`,
+    message: `Your registration for ${target.programmeTitle} is now ${status}.`,
+    relatedRef: target.referenceCode,
+    recipientEmail: target.learnerEmail,
+    recipientScopeLabel: "Training Applicant",
+    outboxSummary: `Sent training update (${status}) for ${target.referenceCode}.`,
+  });
   return target;
 }
 
@@ -1578,4 +1854,919 @@ export function updateBlogArticleStatus(
   );
   return target;
 }
+
+/* ==================== HR ATTENDANCE & LEAVE LEDGER ==================== */
+
+const ALLOWED_ATTENDANCE_STATUSES: readonly AttendanceRecordStatus[] = [
+  "Present",
+  "Half Day",
+  "Absent",
+  "On Leave",
+  "Pending Review",
+];
+
+const ALLOWED_LEAVE_TYPES: readonly LeaveType[] = [
+  "Casual Leave",
+  "Sick Leave",
+  "Earned Leave",
+  "Unpaid Leave",
+];
+
+const ALLOWED_LEAVE_STATUSES: readonly LeaveRequestStatus[] = [
+  "Submitted",
+  "Under Review",
+  "Approved",
+  "Rejected",
+  "Cancelled",
+];
+
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+export function formatPeriodLabelFromIsoDate(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(isoDate);
+  if (!match) return "December 2026";
+  const year = match[1];
+  const monthIdx = Number(match[2]) - 1;
+  const monthName = MONTH_NAMES[monthIdx] ?? "December";
+  return `${monthName} ${year}`;
+}
+
+export function listAttendanceRecords(): AttendanceLedgerRecord[] {
+  return [...getAttendanceStore()];
+}
+
+export function listLeaveRequests(): LeaveRequestRecord[] {
+  return [...getLeaveStore()];
+}
+
+export function summarizeAssignmentAttendance(
+  assignmentId: string,
+  periodLabel = "December 2026",
+  payableDays = 26,
+): AssignmentAttendanceSummary {
+  const cleanPayable = Math.min(31, Math.max(1, Math.round(payableDays)));
+  const normalizedPeriod = periodLabel.trim().toLowerCase();
+
+  const matchingAttendance = getAttendanceStore().filter(
+    (entry) =>
+      entry.assignmentId === assignmentId &&
+      entry.periodLabel.trim().toLowerCase() === normalizedPeriod,
+  );
+
+  let presentUnits = 0;
+  for (const entry of matchingAttendance) {
+    if (entry.status === "Present") presentUnits += 1;
+    else if (entry.status === "Half Day") presentUnits += 0.5;
+  }
+
+  let approvedPaidLeaveDays = 0;
+  let unpaidLeaveDays = 0;
+  for (const leave of getLeaveStore()) {
+    if (leave.assignmentId !== assignmentId || leave.status !== "Approved") continue;
+    const leavePeriod = formatPeriodLabelFromIsoDate(leave.startDate).toLowerCase();
+    if (leavePeriod !== normalizedPeriod) continue;
+    if (leave.leaveType === "Unpaid Leave") {
+      unpaidLeaveDays += leave.daysRequested;
+    } else {
+      approvedPaidLeaveDays += leave.daysRequested;
+    }
+  }
+
+  const effectivePayablePresentDays = Math.min(
+    cleanPayable,
+    Math.round((presentUnits + approvedPaidLeaveDays) * 2) / 2,
+  );
+
+  return {
+    assignmentId,
+    periodLabel,
+    payableDays: cleanPayable,
+    presentUnits,
+    approvedPaidLeaveDays,
+    unpaidLeaveDays,
+    recordedEntries: matchingAttendance.length,
+    effectivePayablePresentDays,
+  };
+}
+
+export function listAttendanceSummaries(
+  periodLabel = "December 2026",
+  payableDays = 26,
+): AssignmentAttendanceSummary[] {
+  return getAssignmentStore().map((asg) =>
+    summarizeAssignmentAttendance(asg.id, periodLabel, payableDays),
+  );
+}
+
+export function recordAttendanceEntry(input: {
+  assignmentId?: unknown;
+  workDate?: unknown;
+  status?: unknown;
+  source?: unknown;
+  note?: unknown;
+  reviewedBy?: string;
+}): { ok: true; record: AttendanceLedgerRecord } | { ok: false; error: string } {
+  const assignmentId =
+    typeof input.assignmentId === "string" ? input.assignmentId.trim() : "";
+  const assignment = getAssignmentStore().find((a) => a.id === assignmentId);
+  if (!assignment) {
+    return { ok: false, error: "Select a valid staffing assignment." };
+  }
+
+  const workDate =
+    typeof input.workDate === "string" ? input.workDate.trim() : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
+    return { ok: false, error: "Please provide a valid work date (YYYY-MM-DD)." };
+  }
+
+  const status =
+    typeof input.status === "string"
+      ? (input.status as AttendanceRecordStatus)
+      : "Present";
+  if (!ALLOWED_ATTENDANCE_STATUSES.includes(status)) {
+    return { ok: false, error: "Selected attendance status is not valid." };
+  }
+
+  const source: AttendanceSource =
+    input.source === "Employee Submission" || input.source === "Leave Approval"
+      ? input.source
+      : "Staff Entry";
+  const note =
+    typeof input.note === "string" ? input.note.trim().slice(0, 240) : "";
+  const periodLabel = formatPeriodLabelFromIsoDate(workDate);
+  const reviewedBy = input.reviewedBy?.trim() || "YCS Payroll Operations";
+
+  const record: AttendanceLedgerRecord = {
+    id: `att-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    referenceCode: nextReferenceCode("YCS-ATT"),
+    assignmentId: assignment.id,
+    workerName: assignment.workerName,
+    ...(assignment.workerEmail ? { workerEmail: assignment.workerEmail } : {}),
+    clientOrganization: assignment.clientOrganization,
+    periodLabel,
+    workDate,
+    status,
+    source,
+    note: note || `${status} logged for ${assignment.workerName}.`,
+    reviewedBy: status === "Pending Review" ? "Pending Review" : reviewedBy,
+    updatedAt: new Date().toISOString(),
+  };
+
+  getAttendanceStore().unshift(record);
+  appendAuditLog(
+    reviewedBy,
+    "ATTENDANCE_LOGGED",
+    record.referenceCode,
+    `Logged ${record.status} on ${record.workDate} for ${record.workerName}.`,
+  );
+  return { ok: true, record };
+}
+
+export function updateAttendanceEntryStatus(
+  id: string,
+  status: AttendanceRecordStatus,
+  reviewedBy = "YCS Payroll Operations",
+): AttendanceLedgerRecord | null {
+  if (!ALLOWED_ATTENDANCE_STATUSES.includes(status)) return null;
+  const target = getAttendanceStore().find((item) => item.id === id);
+  if (!target) return null;
+
+  target.status = status;
+  target.reviewedBy = status === "Pending Review" ? "Pending Review" : reviewedBy;
+  target.updatedAt = new Date().toISOString();
+
+  appendAuditLog(
+    reviewedBy,
+    "ATTENDANCE_STATUS_UPDATED",
+    target.referenceCode,
+    `Updated attendance ${target.referenceCode} (${target.workDate}) to ${status}.`,
+  );
+  return target;
+}
+
+export function createLeaveRequest(input: {
+  assignmentId?: unknown;
+  requesterEmail: string;
+  leaveType?: unknown;
+  startDate?: unknown;
+  endDate?: unknown;
+  daysRequested?: unknown;
+  reasonSummary?: unknown;
+}): { ok: true; record: LeaveRequestRecord } | { ok: false; error: string } {
+  const assignmentId =
+    typeof input.assignmentId === "string" ? input.assignmentId.trim() : "";
+  const assignment = getAssignmentStore().find((a) => a.id === assignmentId);
+  if (!assignment) {
+    return { ok: false, error: "Select a valid staffing assignment." };
+  }
+
+  const requesterEmail = input.requesterEmail.trim().toLowerCase();
+  if (!VALID_EMAIL_RE.test(requesterEmail)) {
+    return { ok: false, error: "Valid requester session email is required." };
+  }
+
+  const leaveType =
+    typeof input.leaveType === "string"
+      ? (input.leaveType as LeaveType)
+      : "Casual Leave";
+  if (!ALLOWED_LEAVE_TYPES.includes(leaveType)) {
+    return { ok: false, error: "Invalid leave category selected." };
+  }
+
+  const startDate = typeof input.startDate === "string" ? input.startDate.trim() : "";
+  const endDate = typeof input.endDate === "string" ? input.endDate.trim() : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    return { ok: false, error: "Start and end dates must use YYYY-MM-DD format." };
+  }
+  if (endDate < startDate) {
+    return { ok: false, error: "Leave end date cannot precede start date." };
+  }
+
+  const daysRequested = Number(input.daysRequested);
+  if (!Number.isFinite(daysRequested) || daysRequested < 0.5 || daysRequested > 31) {
+    return { ok: false, error: "Requested days must be between 0.5 and 31." };
+  }
+  const cleanDays = Math.round(daysRequested * 2) / 2;
+
+  const reasonSummary =
+    typeof input.reasonSummary === "string" ? input.reasonSummary.trim() : "";
+  if (reasonSummary.length < 5 || reasonSummary.length > 240) {
+    return {
+      ok: false,
+      error:
+        "Please provide a concise operational summary (5 to 240 characters, no confidential medical details).",
+    };
+  }
+
+  const record: LeaveRequestRecord = {
+    id: `lev-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    referenceCode: nextReferenceCode("YCS-LEV"),
+    assignmentId: assignment.id,
+    requesterEmail,
+    workerName: assignment.workerName,
+    clientOrganization: assignment.clientOrganization,
+    leaveType,
+    startDate,
+    endDate,
+    daysRequested: cleanDays,
+    reasonSummary,
+    status: "Submitted",
+    reviewedBy: "",
+    reviewedAt: "",
+    createdAt: new Date().toISOString(),
+  };
+
+  getLeaveStore().unshift(record);
+  appendAuditLog(
+    "Workforce Leave Desk",
+    "LEAVE_SUBMITTED",
+    record.referenceCode,
+    `${record.workerName} submitted ${record.daysRequested}d ${record.leaveType} (${record.startDate}).`,
+  );
+  dispatchNotificationEvent({
+    eventType: "LEAVE_SUBMITTED",
+    category: "HR",
+    priority: "normal",
+    title: `Leave Request ${record.referenceCode} — ${record.workerName}`,
+    message: `${record.daysRequested}d ${record.leaveType} (${record.startDate} to ${record.endDate}) awaiting review.`,
+    relatedRef: record.referenceCode,
+    recipientRole: "staff",
+    recipientScopeLabel: "Staff Operations Desk",
+    outboxSummary: `Dispatched leave approval alert for ${record.referenceCode}.`,
+  });
+  return { ok: true, record };
+}
+
+export function updateLeaveRequestStatus(
+  id: string,
+  status: LeaveRequestStatus,
+  reviewedBy = "YCS Staff Coordinator",
+): LeaveRequestRecord | null {
+  if (!ALLOWED_LEAVE_STATUSES.includes(status)) return null;
+  const target = getLeaveStore().find((item) => item.id === id);
+  if (!target) return null;
+
+  target.status = status;
+  target.reviewedBy = reviewedBy;
+  target.reviewedAt = new Date().toISOString();
+
+  const periodLabel = formatPeriodLabelFromIsoDate(target.startDate);
+  const lockedPayroll = getPayrollStore().find(
+    (run) =>
+      run.assignmentId === target.assignmentId &&
+      run.periodLabel.toLowerCase() === periodLabel.toLowerCase() &&
+      run.status === "Approved",
+  );
+
+  if (status === "Approved") {
+    const existingEntry = getAttendanceStore().find(
+      (att) =>
+        att.assignmentId === target.assignmentId &&
+        att.workDate === target.startDate &&
+        att.status === "On Leave",
+    );
+    if (!existingEntry) {
+      getAttendanceStore().unshift({
+        id: `att-lv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        referenceCode: nextReferenceCode("YCS-ATT"),
+        assignmentId: target.assignmentId,
+        workerName: target.workerName,
+        workerEmail: target.requesterEmail,
+        clientOrganization: target.clientOrganization,
+        periodLabel,
+        workDate: target.startDate,
+        status: "On Leave",
+        source: "Leave Approval",
+        note: `${target.leaveType} approved (${target.daysRequested}d via ${target.referenceCode}).`,
+        reviewedBy,
+        updatedAt: target.reviewedAt,
+      });
+    }
+  }
+
+  appendAuditLog(
+    reviewedBy,
+    status === "Approved" ? "LEAVE_APPROVED" : "LEAVE_STATUS_UPDATED",
+    target.referenceCode,
+    `Updated leave request ${target.referenceCode} to ${status}.${
+      lockedPayroll
+        ? ` Note: Approved payroll ${lockedPayroll.referenceCode} remains immutable.`
+        : ""
+    }`,
+  );
+  dispatchNotificationEvent({
+    eventType: status === "Approved" ? "LEAVE_APPROVED" : "LEAVE_STATUS_UPDATED",
+    category: "HR",
+    priority: status === "Rejected" ? "high" : "normal",
+    title: `Leave Request ${target.referenceCode} — ${status}`,
+    message: `${target.leaveType} (${target.startDate}, ${target.daysRequested}d) is now ${status}.`,
+    relatedRef: target.referenceCode,
+    recipientEmail: target.requesterEmail,
+    recipientScopeLabel: "Assigned Worker",
+    outboxSummary: `Notified worker of leave status (${status}) for ${target.referenceCode}.`,
+  });
+  return target;
+}
+
+/* ==================== ROLE-SCOPED WORKSPACE SEARCH ==================== */
+
+const SEARCH_DOMAIN_ALLOWLIST: readonly PortalSearchDomain[] = [
+  "all",
+  "jobs",
+  "applications",
+  "interviews",
+  "requirements",
+  "assignments",
+  "payroll",
+  "invoices",
+  "attendance",
+  "leave",
+  "support",
+  "training",
+  "partners",
+  "blog",
+  "enquiries",
+];
+
+function includesNormalized(fields: readonly (string | undefined)[], queryLower: string): boolean {
+  return fields.some((value) => value && value.toLowerCase().includes(queryLower));
+}
+
+export function searchPortalRecords(
+  scope: SearchSessionScope,
+  rawQuery: string,
+  rawDomain: string = "all",
+  limit = 20,
+): { results: PortalSearchResult[]; domain: PortalSearchDomain; normalizedQuery: string } {
+  const normalizedQuery = rawQuery.trim().slice(0, 80);
+  const domain: PortalSearchDomain = SEARCH_DOMAIN_ALLOWLIST.includes(
+    rawDomain as PortalSearchDomain,
+  )
+    ? (rawDomain as PortalSearchDomain)
+    : "all";
+
+  if (normalizedQuery.length < 2 || scope.accountStatus === "suspended") {
+    return { results: [], domain, normalizedQuery };
+  }
+
+  const q = normalizedQuery.toLowerCase();
+  const maxItems = Math.min(Math.max(1, Math.round(limit)), 25);
+  const emailLower = scope.email.trim().toLowerCase();
+  const orgLower = scope.organizationName.trim().toLowerCase();
+  const isStaffOrAdmin = scope.role === "staff" || scope.role === "admin";
+  const isActiveEmployer =
+    scope.role === "employer" && scope.accountStatus === "active" && orgLower.length > 0;
+  const isCandidate = scope.role === "candidate";
+
+  const results: PortalSearchResult[] = [];
+  const wants = (target: Exclude<PortalSearchDomain, "all">) =>
+    domain === "all" || domain === target;
+
+  if (wants("jobs")) {
+    for (const job of getJobStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        job.status === "Published" ||
+        (isActiveEmployer && job.employerDisplay.toLowerCase() === orgLower);
+      if (!visible) continue;
+      if (includesNormalized([job.title, job.employerDisplay, job.city, job.industry, job.slug], q)) {
+        results.push({
+          id: job.id,
+          domain: "jobs",
+          referenceCode: job.slug,
+          title: job.title,
+          subtitle: `${job.employerDisplay} · ${job.city} · ${job.workMode}`,
+          statusLabel: job.status,
+          href: `/jobs/${job.slug}`,
+        });
+      }
+    }
+  }
+
+  if (wants("blog")) {
+    for (const article of getBlogStore()) {
+      const visible = isStaffOrAdmin || article.status === "published";
+      if (!visible) continue;
+      if (includesNormalized([article.title, article.category, article.summary, article.slug], q)) {
+        results.push({
+          id: article.id,
+          domain: "blog",
+          referenceCode: article.slug,
+          title: article.title,
+          subtitle: `${article.category} · ${article.publishedAt}`,
+          statusLabel: article.status,
+          href: article.status === "published" ? `/blog/${article.slug}` : "/portal",
+        });
+      }
+    }
+  }
+
+  const ownApplicationIds = new Set<string>();
+  const allApps = getApplicationStore();
+  if (isCandidate) {
+    for (const app of allApps) {
+      if (app.candidateEmail.toLowerCase() === emailLower) {
+        ownApplicationIds.add(app.id);
+      }
+    }
+  }
+
+  if (wants("applications")) {
+    for (const app of allApps) {
+      const visible =
+        isStaffOrAdmin ||
+        (isActiveEmployer && app.employerDisplay.toLowerCase() === orgLower) ||
+        (isCandidate && app.candidateEmail.toLowerCase() === emailLower);
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [app.referenceCode, app.candidateName, app.jobTitle, app.employerDisplay, app.currentLocation],
+          q,
+        )
+      ) {
+        results.push({
+          id: app.id,
+          domain: "applications",
+          referenceCode: app.referenceCode,
+          title: `${app.candidateName} — ${app.jobTitle}`,
+          subtitle: `${app.employerDisplay} · ${app.currentLocation}`,
+          statusLabel: app.stage,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("interviews")) {
+    for (const item of getInterviewStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        (isActiveEmployer && item.employerDisplay.toLowerCase() === orgLower) ||
+        (isCandidate && ownApplicationIds.has(item.applicationId));
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [item.referenceCode, item.candidateName, item.jobTitle, item.employerDisplay, item.interviewer],
+          q,
+        )
+      ) {
+        results.push({
+          id: item.id,
+          domain: "interviews",
+          referenceCode: item.referenceCode,
+          title: `${item.candidateName} — ${item.jobTitle}`,
+          subtitle: `${item.scheduledAt.replace("T", " ")} · ${item.mode}`,
+          statusLabel: item.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("requirements")) {
+    for (const req of getRequirementStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        (scope.role === "employer" &&
+          (req.contactEmail.toLowerCase() === emailLower ||
+            (orgLower.length > 0 && req.organizationName.toLowerCase() === orgLower)));
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [req.referenceCode, req.organizationName, req.roleTitle, req.locationCity, req.serviceModel],
+          q,
+        )
+      ) {
+        results.push({
+          id: req.id,
+          domain: "requirements",
+          referenceCode: req.referenceCode,
+          title: `${req.roleTitle} (${req.headcount})`,
+          subtitle: `${req.organizationName} · ${req.locationCity}`,
+          statusLabel: req.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("assignments")) {
+    for (const asg of getAssignmentStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        (isActiveEmployer && asg.clientOrganization.toLowerCase() === orgLower) ||
+        (isCandidate && asg.workerEmail?.toLowerCase() === emailLower);
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [asg.referenceCode, asg.workerName, asg.clientOrganization, asg.roleTitle, asg.worksiteCity],
+          q,
+        )
+      ) {
+        results.push({
+          id: asg.id,
+          domain: "assignments",
+          referenceCode: asg.referenceCode,
+          title: `${asg.workerName} · ${asg.roleTitle}`,
+          subtitle: `${asg.clientOrganization} · ${asg.worksiteCity}`,
+          statusLabel: asg.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("payroll")) {
+    for (const pay of getPayrollStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        (isActiveEmployer && pay.clientOrganization.toLowerCase() === orgLower);
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [pay.referenceCode, pay.workerName, pay.clientOrganization, pay.periodLabel],
+          q,
+        )
+      ) {
+        results.push({
+          id: pay.id,
+          domain: "payroll",
+          referenceCode: pay.referenceCode,
+          title: `${pay.workerName} · ${pay.periodLabel}`,
+          subtitle: `${pay.clientOrganization} · ${pay.presentDays}/${pay.payableDays}d`,
+          statusLabel: pay.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("invoices")) {
+    for (const inv of getInvoiceStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        (isActiveEmployer && inv.clientOrganization.toLowerCase() === orgLower);
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [inv.invoiceNumber, inv.clientOrganization, inv.serviceDescription],
+          q,
+        )
+      ) {
+        results.push({
+          id: inv.id,
+          domain: "invoices",
+          referenceCode: inv.invoiceNumber,
+          title: `${inv.invoiceNumber} — ${inv.clientOrganization}`,
+          subtitle: inv.serviceDescription,
+          statusLabel: inv.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("attendance")) {
+    for (const att of getAttendanceStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        (isActiveEmployer && att.clientOrganization.toLowerCase() === orgLower) ||
+        (isCandidate && att.workerEmail?.toLowerCase() === emailLower);
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [att.referenceCode, att.workerName, att.clientOrganization, att.workDate, att.periodLabel],
+          q,
+        )
+      ) {
+        results.push({
+          id: att.id,
+          domain: "attendance",
+          referenceCode: att.referenceCode,
+          title: `${att.workerName} · ${att.workDate}`,
+          subtitle: `${att.clientOrganization} · ${att.periodLabel}`,
+          statusLabel: att.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("leave")) {
+    for (const lev of getLeaveStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        (isActiveEmployer && lev.clientOrganization.toLowerCase() === orgLower) ||
+        (isCandidate && lev.requesterEmail.toLowerCase() === emailLower);
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [lev.referenceCode, lev.workerName, lev.clientOrganization, lev.leaveType, lev.startDate],
+          q,
+        )
+      ) {
+        results.push({
+          id: lev.id,
+          domain: "leave",
+          referenceCode: lev.referenceCode,
+          title: `${lev.workerName} · ${lev.leaveType} (${lev.daysRequested}d)`,
+          subtitle: `${lev.clientOrganization} · ${lev.startDate}`,
+          statusLabel: lev.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("support")) {
+    for (const ticket of getSupportStore()) {
+      const visible =
+        isStaffOrAdmin || ticket.requesterEmail.toLowerCase() === emailLower;
+      if (!visible) continue;
+      if (includesNormalized([ticket.ticketCode, ticket.subject, ticket.category], q)) {
+        results.push({
+          id: ticket.id,
+          domain: "support",
+          referenceCode: ticket.ticketCode,
+          title: ticket.subject,
+          subtitle: `${ticket.category} · ${ticket.requesterRole}`,
+          statusLabel: ticket.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("training")) {
+    for (const reg of getTrainingRegStore()) {
+      const visible =
+        isStaffOrAdmin ||
+        (isCandidate && reg.learnerEmail.toLowerCase() === emailLower);
+      if (!visible) continue;
+      if (
+        includesNormalized(
+          [reg.referenceCode, reg.programmeTitle, reg.learnerName, reg.city],
+          q,
+        )
+      ) {
+        results.push({
+          id: reg.id,
+          domain: "training",
+          referenceCode: reg.referenceCode,
+          title: reg.programmeTitle,
+          subtitle: `${reg.learnerName} · ${reg.city}`,
+          statusLabel: reg.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("partners") && isStaffOrAdmin) {
+    for (const prt of getPartnerStore()) {
+      if (
+        includesNormalized(
+          [prt.referenceCode, prt.partnerName, prt.region, prt.referredEntity],
+          q,
+        )
+      ) {
+        results.push({
+          id: prt.id,
+          domain: "partners",
+          referenceCode: prt.referenceCode,
+          title: prt.partnerName,
+          subtitle: `${prt.region} · ${prt.referredEntity}`,
+          statusLabel: prt.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  if (wants("enquiries") && isStaffOrAdmin) {
+    for (const enq of getEnquiryStore()) {
+      if (includesNormalized([enq.referenceCode, enq.name, enq.category], q)) {
+        results.push({
+          id: enq.id,
+          domain: "enquiries",
+          referenceCode: enq.referenceCode,
+          title: `${enq.name} · ${enq.category}`,
+          subtitle: `Logged ${enq.createdAt.slice(0, 10)}`,
+          statusLabel: enq.status,
+          href: "/portal",
+        });
+      }
+    }
+  }
+
+  return {
+    results: results.slice(0, maxItems),
+    domain,
+    normalizedQuery,
+  };
+}
+
+/* ==================== IN-APP NOTIFICATIONS, PREFERENCES & OUTBOX ==================== */
+
+export function getNotificationPreferences(email: string): NotificationPreferenceRecord {
+  const cleanEmail = email.trim().toLowerCase();
+  const store = getNotificationPrefStore();
+  if (!store[cleanEmail]) {
+    store[cleanEmail] = {
+      email: cleanEmail,
+      securityAlerts: true,
+      recruitmentUpdates: true,
+      hrPayrollUpdates: true,
+      billingNotices: true,
+      trainingNotices: true,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  return { ...store[cleanEmail], securityAlerts: true };
+}
+
+export function updateNotificationPreferences(
+  email: string,
+  updates: {
+    recruitmentUpdates?: unknown;
+    hrPayrollUpdates?: unknown;
+    billingNotices?: unknown;
+    trainingNotices?: unknown;
+  },
+): NotificationPreferenceRecord {
+  const cleanEmail = email.trim().toLowerCase();
+  const current = getNotificationPreferences(cleanEmail);
+  const next: NotificationPreferenceRecord = {
+    email: cleanEmail,
+    // Security & verification notices stay strictly non-disableable
+    securityAlerts: true,
+    recruitmentUpdates:
+      typeof updates.recruitmentUpdates === "boolean"
+        ? updates.recruitmentUpdates
+        : current.recruitmentUpdates,
+    hrPayrollUpdates:
+      typeof updates.hrPayrollUpdates === "boolean"
+        ? updates.hrPayrollUpdates
+        : current.hrPayrollUpdates,
+    billingNotices:
+      typeof updates.billingNotices === "boolean"
+        ? updates.billingNotices
+        : current.billingNotices,
+    trainingNotices:
+      typeof updates.trainingNotices === "boolean"
+        ? updates.trainingNotices
+        : current.trainingNotices,
+    updatedAt: new Date().toISOString(),
+  };
+  getNotificationPrefStore()[cleanEmail] = next;
+  return { ...next, securityAlerts: true };
+}
+
+function isNotificationVisibleToScope(
+  item: InAppNotificationRecord,
+  scope: SearchSessionScope,
+): boolean {
+  if (scope.accountStatus === "suspended") return false;
+  const emailLower = scope.email.trim().toLowerCase();
+  const orgLower = scope.organizationName.trim().toLowerCase();
+
+  if (item.recipientEmail && item.recipientEmail.toLowerCase() === emailLower) {
+    return true;
+  }
+
+  if (scope.role === "admin") {
+    return item.recipientRole === "admin" || item.recipientRole === "staff";
+  }
+
+  if (scope.role === "staff") {
+    return item.recipientRole === "staff";
+  }
+
+  if (scope.role === "employer") {
+    return (
+      scope.accountStatus === "active" &&
+      item.recipientRole === "employer" &&
+      Boolean(orgLower) &&
+      Boolean(item.recipientOrg) &&
+      item.recipientOrg!.toLowerCase() === orgLower
+    );
+  }
+
+  return false;
+}
+
+export function listScopedNotifications(
+  scope: SearchSessionScope,
+): InAppNotificationRecord[] {
+  return getNotificationStore()
+    .filter((item) => isNotificationVisibleToScope(item, scope))
+    .map((item) => ({ ...item }));
+}
+
+export function markNotificationRead(
+  scope: SearchSessionScope,
+  notificationId: string,
+): InAppNotificationRecord | null {
+  const target = getNotificationStore().find((item) => item.id === notificationId);
+  if (!target || !isNotificationVisibleToScope(target, scope)) {
+    return null;
+  }
+  if (!target.isRead) {
+    target.isRead = true;
+    target.readAt = new Date().toISOString();
+  }
+  return { ...target };
+}
+
+export function markAllNotificationsRead(scope: SearchSessionScope): number {
+  const nowIso = new Date().toISOString();
+  let updatedCount = 0;
+  for (const item of getNotificationStore()) {
+    if (isNotificationVisibleToScope(item, scope) && !item.isRead) {
+      item.isRead = true;
+      item.readAt = nowIso;
+      updatedCount += 1;
+    }
+  }
+  return updatedCount;
+}
+
+export function listOutboxEvents(): OutboxEventRecord[] {
+  return getOutboxStore().map((item) => ({ ...item }));
+}
+
+export function listWorkerPayslipsForEmail(workerEmail: string): PayrollRecord[] {
+  const cleanEmail = workerEmail.trim().toLowerCase();
+  if (!cleanEmail) return [];
+
+  const ownAssignmentIds = new Set(
+    getAssignmentStore()
+      .filter((asg) => asg.workerEmail?.toLowerCase() === cleanEmail)
+      .map((asg) => asg.id),
+  );
+  if (ownAssignmentIds.size === 0) return [];
+
+  return getPayrollStore()
+    .filter(
+      (pay) =>
+        ownAssignmentIds.has(pay.assignmentId) &&
+        (pay.status === "Verified" || pay.status === "Approved"),
+    )
+    .map((pay) => ({ ...pay }));
+}
+
+
 

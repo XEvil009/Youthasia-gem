@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { formatJobCompensation } from "@/modules/platform/salary";
+import type { LeaveType, PayrollRecord } from "@/modules/platform/types";
 import { CheckIcon } from "../icons";
 import { YcsMapsScope } from "../maps/google-maps-provider";
 import { PlaceLocationInput } from "../maps/place-location-input";
@@ -11,8 +12,16 @@ import {
   type CandidateProfileDraft,
 } from "../workspace-store-provider";
 import { useAuth } from "../auth-provider";
-import { statusTone } from "./portal-helpers";
+import { DocumentStatementModal } from "./document-statement-modal";
+import { formatInr, statusTone } from "./portal-helpers";
 import { SupportHelpdeskPanel } from "./support-helpdesk-panel";
+
+const LEAVE_TYPES: readonly LeaveType[] = [
+  "Casual Leave",
+  "Earned Leave",
+  "Sick Leave",
+  "Unpaid Leave",
+];
 
 export function CandidatePortalView() {
   const { user } = useAuth();
@@ -25,7 +34,13 @@ export function CandidatePortalView() {
     applications,
     interviews,
     trainingRegistrations,
+    workerAssignments,
+    workerPayrollRuns,
+    attendanceRecords,
+    leaveRequests,
     setApplicationStage,
+    submitLeaveRequest,
+    setLeaveStatus,
   } = useWorkspaceStore();
 
   const [profileDraft, setProfileDraft] =
@@ -33,6 +48,16 @@ export function CandidatePortalView() {
   const profileForm = profileDraft ?? candidateProfile;
   const setProfileForm = (next: CandidateProfileDraft) => setProfileDraft(next);
   const [profileSavedToast, setProfileSavedToast] = useState(false);
+
+  const [leaveAsgId, setLeaveAsgId] = useState(workerAssignments[0]?.id ?? "");
+  const [leaveType, setLeaveType] = useState<LeaveType>("Casual Leave");
+  const [leaveStart, setLeaveStart] = useState("2026-12-18");
+  const [leaveEnd, setLeaveEnd] = useState("2026-12-18");
+  const [leaveDays, setLeaveDays] = useState("1");
+  const [leaveSummary, setLeaveSummary] = useState("");
+  const [leaveFeedback, setLeaveFeedback] = useState<string | null>(null);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
+  const [activePayslip, setActivePayslip] = useState<PayrollRecord | null>(null);
 
   const savedJobs = jobs.filter((job) => savedJobIds.includes(job.id));
 
@@ -42,6 +67,26 @@ export function CandidatePortalView() {
     setProfileDraft(null);
     setProfileSavedToast(true);
     window.setTimeout(() => setProfileSavedToast(false), 3000);
+  };
+
+  const handleSubmitLeave = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setLeaveFeedback(null);
+    setLeaveError(null);
+    const res = await submitLeaveRequest({
+      assignmentId: leaveAsgId || workerAssignments[0]?.id,
+      leaveType,
+      startDate: leaveStart,
+      endDate: leaveEnd,
+      daysRequested: Number(leaveDays),
+      reasonSummary: leaveSummary,
+    });
+    if (!res.ok) {
+      setLeaveError(res.error);
+      return;
+    }
+    setLeaveSummary("");
+    setLeaveFeedback(`Leave request ${res.record.referenceCode} submitted for review.`);
   };
 
   return (
@@ -366,11 +411,290 @@ export function CandidatePortalView() {
         </section>
       </div>
 
+      {/* Workforce Attendance & Leave Self-Service */}
+      <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ycs-color-border)] pb-4">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+              Workforce Attendance &amp; Leave Self-Service
+            </h2>
+            <p className="text-xs text-[var(--ycs-color-muted)]">
+              Available when your account email is matched to an active YCS staffing deployment.
+            </p>
+          </div>
+          <span className="font-mono-tabular text-xs font-semibold text-[var(--ycs-color-primary)]">
+            Active deployments: {workerAssignments.length}
+          </span>
+        </div>
+
+        {workerAssignments.length === 0 ? (
+          <p className="mt-4 text-xs leading-relaxed text-[var(--ycs-color-muted)]">
+            No active staffing assignment is linked to{" "}
+            <span className="font-medium text-[var(--ycs-color-primary)]">
+              {user?.email || "your account"}
+            </span>{" "}
+            yet. Once onboarded onto a YCS client assignment, verified shift attendance and leave submission unlock here automatically.
+          </p>
+        ) : (
+          <div className="mt-5 grid gap-6 lg:grid-cols-12">
+            <form onSubmit={handleSubmitLeave} className="space-y-3 text-xs lg:col-span-5">
+              <h3 className="font-semibold text-[var(--ycs-color-primary)]">
+                Submit Leave Request
+              </h3>
+              <p className="text-[var(--ycs-color-muted)]">
+                Share scheduling context only; avoid confidential medical details.
+              </p>
+
+              {leaveFeedback && (
+                <div
+                  role="status"
+                  className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-success)]/30 bg-emerald-50 px-3 py-2 font-medium text-[var(--ycs-color-success)]"
+                >
+                  {leaveFeedback}
+                </div>
+              )}
+              {leaveError && (
+                <div
+                  role="alert"
+                  className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-danger)]/30 bg-red-50 px-3 py-2 text-[var(--ycs-color-danger)]"
+                >
+                  {leaveError}
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="lev-asg" className="block font-semibold text-[var(--ycs-color-primary)]">
+                  Active assignment
+                </label>
+                <select
+                  id="lev-asg"
+                  value={leaveAsgId || workerAssignments[0]?.id || ""}
+                  onChange={(e) => setLeaveAsgId(e.target.value)}
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                >
+                  {workerAssignments.map((asg) => (
+                    <option key={asg.id} value={asg.id}>
+                      {asg.roleTitle} · {asg.clientOrganization}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="lev-type" className="block font-semibold text-[var(--ycs-color-primary)]">
+                    Leave type
+                  </label>
+                  <select
+                    id="lev-type"
+                    value={leaveType}
+                    onChange={(e) => setLeaveType(e.target.value as LeaveType)}
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1.5"
+                  >
+                    {LEAVE_TYPES.map((lt) => (
+                      <option key={lt} value={lt}>
+                        {lt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="lev-days" className="block font-semibold text-[var(--ycs-color-primary)]">
+                    Days requested
+                  </label>
+                  <input
+                    id="lev-days"
+                    type="number"
+                    min="0.5"
+                    max="31"
+                    step="0.5"
+                    required
+                    value={leaveDays}
+                    onChange={(e) => setLeaveDays(e.target.value)}
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1.5"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="lev-start" className="block font-semibold text-[var(--ycs-color-primary)]">
+                    Start date
+                  </label>
+                  <input
+                    id="lev-start"
+                    type="date"
+                    required
+                    value={leaveStart}
+                    onChange={(e) => setLeaveStart(e.target.value)}
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="lev-end" className="block font-semibold text-[var(--ycs-color-primary)]">
+                    End date
+                  </label>
+                  <input
+                    id="lev-end"
+                    type="date"
+                    required
+                    value={leaveEnd}
+                    onChange={(e) => setLeaveEnd(e.target.value)}
+                    className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1.5"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="lev-summary" className="block font-semibold text-[var(--ycs-color-primary)]">
+                  Operational handover note
+                </label>
+                <textarea
+                  id="lev-summary"
+                  rows={2}
+                  required
+                  value={leaveSummary}
+                  onChange={(e) => setLeaveSummary(e.target.value)}
+                  placeholder="Shift coverage note (avoid medical details)"
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
+              >
+                Submit Leave Request
+              </button>
+            </form>
+
+            <div className="space-y-4 lg:col-span-7">
+              <div>
+                <h3 className="text-xs font-semibold tracking-wider text-[var(--ycs-color-muted)] uppercase">
+                  My Leave Requests ({leaveRequests.length})
+                </h3>
+                {leaveRequests.length === 0 ? (
+                  <p className="mt-2 text-xs text-[var(--ycs-color-muted)]">
+                    No leave requests logged.
+                  </p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-[var(--ycs-color-border)] text-xs">
+                    {leaveRequests.map((lev) => (
+                      <li key={lev.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                        <div>
+                          <span className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                            {lev.referenceCode} · {lev.leaveType}
+                          </span>
+                          <span className="block text-[var(--ycs-color-muted)]">
+                            {lev.startDate} → {lev.endDate} ({lev.daysRequested}d) · {lev.reasonSummary}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className={`font-semibold ${statusTone(lev.status)}`}>
+                            {lev.status}
+                          </span>
+                          {lev.status === "Submitted" && (
+                            <button
+                              type="button"
+                              onClick={() => void setLeaveStatus(lev.id, "Cancelled")}
+                              className="font-semibold text-[var(--ycs-color-danger)] hover:underline underline-offset-4"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div>
+                <h3 className="text-xs font-semibold tracking-wider text-[var(--ycs-color-muted)] uppercase">
+                  My Recorded Attendance ({attendanceRecords.length})
+                </h3>
+                {attendanceRecords.length === 0 ? (
+                  <p className="mt-2 text-xs text-[var(--ycs-color-muted)]">
+                    No attendance rows recorded yet.
+                  </p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-[var(--ycs-color-border)] text-xs">
+                    {attendanceRecords.slice(0, 6).map((rec) => (
+                      <li key={rec.id} className="flex items-center justify-between gap-2 py-2">
+                        <div>
+                          <span className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                            {rec.workDate} · {rec.referenceCode}
+                          </span>
+                          <span className="block text-[var(--ycs-color-muted)]">
+                            {rec.note}
+                          </span>
+                        </div>
+                        <span className={`font-semibold ${statusTone(rec.status)}`}>
+                          {rec.status}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div>
+                <h3 className="text-xs font-semibold tracking-wider text-[var(--ycs-color-muted)] uppercase">
+                  Verified INR Payslips ({workerPayrollRuns.length})
+                </h3>
+                {workerPayrollRuns.length === 0 ? (
+                  <p className="mt-2 text-xs text-[var(--ycs-color-muted)]">
+                    Verified and approved cycle payslips appear here once payroll verification completes.
+                  </p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-[var(--ycs-color-border)] text-xs">
+                    {workerPayrollRuns.map((pay) => (
+                      <li key={pay.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                        <div>
+                          <span className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                            {pay.referenceCode} · {pay.periodLabel}
+                          </span>
+                          <span className="block font-mono-tabular text-[var(--ycs-color-muted)]">
+                            Net Payable: {formatInr(pay.netPayableInr)} · {pay.presentDays}/{pay.payableDays}d
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActivePayslip(pay)}
+                          className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1 font-semibold text-[var(--ycs-color-primary)] hover:border-[var(--ycs-color-primary)] whitespace-nowrap"
+                        >
+                          View Payslip
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Candidate Support Helpdesk */}
       <SupportHelpdeskPanel
         requesterRole="Candidate"
         defaultName={candidateProfile.fullName || user?.fullName || ""}
         defaultEmail={user?.email || candidateProfile.email || ""}
+      />
+
+      <DocumentStatementModal
+        target={
+          activePayslip
+            ? {
+                kind: "payslip",
+                payroll: activePayslip,
+                assignment: workerAssignments.find(
+                  (item) => item.id === activePayslip.assignmentId,
+                ),
+              }
+            : null
+        }
+        onClose={() => setActivePayslip(null)}
       />
     </div>
   );

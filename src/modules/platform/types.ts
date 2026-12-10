@@ -190,6 +190,7 @@ export interface StaffingAssignmentRecord {
   id: string;
   referenceCode: string;
   workerName: string;
+  workerEmail?: string;
   clientOrganization: string;
   roleTitle: string;
   worksiteCity: string;
@@ -214,6 +215,77 @@ export interface PayrollRecord {
   deductionsInr: number;
   netPayableInr: number;
   status: PayrollStatus;
+  attendanceSourceNote?: string;
+}
+
+export type AttendanceRecordStatus =
+  | "Present"
+  | "Half Day"
+  | "Absent"
+  | "On Leave"
+  | "Pending Review";
+
+export type AttendanceSource =
+  | "Staff Entry"
+  | "Employee Submission"
+  | "Leave Approval";
+
+export interface AttendanceLedgerRecord {
+  id: string;
+  referenceCode: string;
+  assignmentId: string;
+  workerName: string;
+  workerEmail?: string;
+  clientOrganization: string;
+  periodLabel: string;
+  workDate: string;
+  status: AttendanceRecordStatus;
+  source: AttendanceSource;
+  note: string;
+  reviewedBy: string;
+  updatedAt: string;
+}
+
+export type LeaveType =
+  | "Casual Leave"
+  | "Sick Leave"
+  | "Earned Leave"
+  | "Unpaid Leave";
+
+export type LeaveRequestStatus =
+  | "Submitted"
+  | "Under Review"
+  | "Approved"
+  | "Rejected"
+  | "Cancelled";
+
+export interface LeaveRequestRecord {
+  id: string;
+  referenceCode: string;
+  assignmentId: string;
+  requesterEmail: string;
+  workerName: string;
+  clientOrganization: string;
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  daysRequested: number;
+  reasonSummary: string;
+  status: LeaveRequestStatus;
+  reviewedBy: string;
+  reviewedAt: string;
+  createdAt: string;
+}
+
+export interface AssignmentAttendanceSummary {
+  assignmentId: string;
+  periodLabel: string;
+  payableDays: number;
+  presentUnits: number;
+  approvedPaidLeaveDays: number;
+  unpaidLeaveDays: number;
+  recordedEntries: number;
+  effectivePayablePresentDays: number;
 }
 
 export type InvoiceStatus = "Draft" | "Issued" | "Paid" | "Overdue";
@@ -324,4 +396,94 @@ export interface BlogArticleRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+export type PortalSearchDomain =
+  | "all"
+  | "jobs"
+  | "applications"
+  | "interviews"
+  | "requirements"
+  | "assignments"
+  | "payroll"
+  | "invoices"
+  | "attendance"
+  | "leave"
+  | "support"
+  | "training"
+  | "partners"
+  | "blog"
+  | "enquiries";
+
+export interface SearchSessionScope {
+  email: string;
+  role: "candidate" | "employer" | "staff" | "admin";
+  accountStatus: "active" | "pending_review" | "suspended";
+  organizationName: string;
+}
+
+export interface PortalSearchResult {
+  id: string;
+  domain: Exclude<PortalSearchDomain, "all">;
+  referenceCode: string;
+  title: string;
+  subtitle: string;
+  statusLabel: string;
+  href: string;
+}
+
+export type NotificationCategory =
+  | "SECURITY"
+  | "RECRUITMENT"
+  | "EMPLOYER"
+  | "STAFFING"
+  | "HR"
+  | "PAYROLL_FINANCE"
+  | "TRAINING"
+  | "SUPPORT"
+  | "SYSTEM";
+
+export type NotificationPriority = "low" | "normal" | "high" | "urgent";
+
+export interface InAppNotificationRecord {
+  id: string;
+  referenceCode: string;
+  recipientEmail?: string;
+  recipientRole?: "candidate" | "employer" | "staff" | "admin";
+  recipientOrg?: string;
+  category: NotificationCategory;
+  priority: NotificationPriority;
+  title: string;
+  message: string;
+  targetHref: string;
+  relatedRef: string;
+  isRead: boolean;
+  createdAt: string;
+  readAt?: string;
+}
+
+export interface NotificationPreferenceRecord {
+  email: string;
+  securityAlerts: boolean;
+  recruitmentUpdates: boolean;
+  hrPayrollUpdates: boolean;
+  billingNotices: boolean;
+  trainingNotices: boolean;
+  updatedAt: string;
+}
+
+export type OutboxDeliveryChannel = "in_app" | "email_adapter";
+export type OutboxDeliveryStatus = "DELIVERED_IN_APP" | "QUEUED_ADAPTER";
+
+export interface OutboxEventRecord {
+  id: string;
+  eventType: string;
+  category: NotificationCategory;
+  targetRef: string;
+  recipientScope: string;
+  channel: OutboxDeliveryChannel;
+  deliveryStatus: OutboxDeliveryStatus;
+  summary: string;
+  createdAt: string;
+}
+
 

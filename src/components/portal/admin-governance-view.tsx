@@ -5,10 +5,15 @@ import type {
   AccountVerificationState,
   PublicAuthUser,
 } from "@/lib/auth/session-auth";
-import type { InvoiceStatus, SupportTicketStatus } from "@/modules/platform/types";
+import type {
+  InvoiceRecord,
+  InvoiceStatus,
+  SupportTicketStatus,
+} from "@/modules/platform/types";
 import { useAuth } from "../auth-provider";
 import { CheckIcon } from "../icons";
 import { useWorkspaceStore } from "../workspace-store-provider";
+import { DocumentStatementModal } from "./document-statement-modal";
 import { formatInr, statusTone } from "./portal-helpers";
 
 interface StaffInviteSummary {
@@ -50,11 +55,13 @@ export function AdminGovernanceView() {
     invoices,
     supportTickets,
     auditLogs,
+    outboxEvents,
     createClientInvoice,
     updateClientInvoice,
     replySupportTicket,
   } = useWorkspaceStore();
 
+  const [selectedInvoice, setSelectedInvoice] = useState<InvoiceRecord | null>(null);
   const [invClient, setInvClient] = useState("Bengal Precision Components");
   const [invDesc, setInvDesc] = useState(
     "Recruitment Mandate Milestone & Verification Fee",
@@ -452,7 +459,8 @@ export function AdminGovernanceView() {
                   <th className="px-4 py-3 font-semibold">Client</th>
                   <th className="px-4 py-3 text-right font-semibold">Total INR</th>
                   <th className="px-4 py-3 font-semibold">Payment Ref</th>
-                  <th className="px-6 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-6 py-3 text-right font-semibold">Bill</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--ycs-color-border)]">
@@ -493,7 +501,7 @@ export function AdminGovernanceView() {
                         className="w-32 rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs"
                       />
                     </td>
-                    <td className="px-6 py-3">
+                    <td className="px-4 py-3">
                       <select
                         aria-label={`Status for ${inv.invoiceNumber}`}
                         value={inv.status}
@@ -511,6 +519,15 @@ export function AdminGovernanceView() {
                           </option>
                         ))}
                       </select>
+                    </td>
+                    <td className="px-6 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedInvoice(inv)}
+                        className="font-semibold text-[var(--ycs-color-info)] hover:underline underline-offset-4 whitespace-nowrap"
+                      >
+                        View
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -642,6 +659,57 @@ export function AdminGovernanceView() {
           </table>
         </div>
       </section>
+
+      {/* Notification Outbox Dispatch Log */}
+      <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white">
+        <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+          <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+            Transactional Notification Outbox ({outboxEvents.length} dispatched events)
+          </h2>
+          <p className="text-xs text-[var(--ycs-color-muted)]">
+            Event-driven delivery status without storing private secrets, OTPs, or applicant documents.
+          </p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] text-[var(--ycs-color-muted)]">
+                <th className="px-6 py-2.5 font-semibold">Timestamp</th>
+                <th className="px-4 py-2.5 font-semibold">Event Type</th>
+                <th className="px-4 py-2.5 font-semibold">Target Ref</th>
+                <th className="px-4 py-2.5 font-semibold">Recipient Scope</th>
+                <th className="px-6 py-2.5 font-semibold">Delivery</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--ycs-color-border)]">
+              {outboxEvents.slice(0, 12).map((evt) => (
+                <tr key={evt.id}>
+                  <td className="px-6 py-2.5 font-mono-tabular text-[var(--ycs-color-muted)]">
+                    {evt.createdAt.slice(0, 19).replace("T", " ")}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                    {evt.eventType}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular text-[var(--ycs-color-primary)]">
+                    {evt.targetRef}
+                  </td>
+                  <td className="px-4 py-2.5 text-[var(--ycs-color-muted)]">
+                    {evt.recipientScope}
+                  </td>
+                  <td className="px-6 py-2.5 font-mono-tabular font-semibold text-[var(--ycs-color-success)]">
+                    {evt.deliveryStatus}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <DocumentStatementModal
+        target={selectedInvoice ? { kind: "invoice", invoice: selectedInvoice } : null}
+        onClose={() => setSelectedInvoice(null)}
+      />
     </div>
   );
 }

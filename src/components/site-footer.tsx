@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useCookieConsent } from "./cookie-consent-provider";
 import { useLocale } from "./locale-provider";
 import type { LocaleCode } from "@/modules/platform/types";
 
@@ -12,6 +13,7 @@ const LOCALES: readonly { code: LocaleCode; label: string }[] = [
 
 export function SiteFooter() {
   const { locale, setLocale, copy } = useLocale();
+  const { openPreferences } = useCookieConsent();
   const year = new Date().getFullYear();
 
   const scrollToTop = () => {
@@ -169,6 +171,15 @@ export function SiteFooter() {
                 <Link href="/accessibility" className="hover:text-white hover:underline underline-offset-4">
                   Accessibility
                 </Link>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={openPreferences}
+                  className="text-left hover:text-white hover:underline underline-offset-4"
+                >
+                  Cookie Preferences
+                </button>
               </li>
             </ul>
           </div>

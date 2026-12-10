@@ -11,23 +11,33 @@ import {
 import { INITIAL_BLOG_ARTICLES, YCS_JOBS } from "@/modules/platform/data";
 import type {
   ApplicationStage,
+  AssignmentAttendanceSummary,
   AssignmentStatus,
+  AttendanceLedgerRecord,
+  AttendanceRecordStatus,
   AuditLogEntry,
   BlogArticleRecord,
   BlogArticleStatus,
   EmployerRequirementRecord,
   EnquiryRecord,
   EnquiryStatus,
+  InAppNotificationRecord,
   InterviewRecord,
   InterviewStatus,
   InvoiceRecord,
   InvoiceStatus,
   JobApplicationRecord,
   JobPublicationStatus,
+  LeaveRequestRecord,
+  LeaveRequestStatus,
+  NotificationPreferenceRecord,
+  OutboxEventRecord,
   PartnerReferralRecord,
   PartnerStatus,
   PayrollRecord,
   PayrollStatus,
+  PortalSearchDomain,
+  PortalSearchResult,
   RequirementReviewStatus,
   StaffingAssignmentRecord,
   SupportTicketRecord,
@@ -123,6 +133,37 @@ interface WorkspaceStoreValue {
     input: Record<string, unknown>,
   ) => Promise<MutationResult<BlogArticleRecord>>;
   setBlogStatus: (id: string, status: BlogArticleStatus) => Promise<void>;
+  attendanceRecords: AttendanceLedgerRecord[];
+  leaveRequests: LeaveRequestRecord[];
+  attendanceSummaries: AssignmentAttendanceSummary[];
+  workerAssignments: StaffingAssignmentRecord[];
+  workerPayrollRuns: PayrollRecord[];
+  notifications: InAppNotificationRecord[];
+  unreadNotificationCount: number;
+  notificationPreferences: NotificationPreferenceRecord | null;
+  outboxEvents: OutboxEventRecord[];
+  refreshNotifications: () => Promise<void>;
+  markNotificationAsRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsAsRead: () => Promise<void>;
+  saveNotificationPreferences: (patch: {
+    recruitmentUpdates?: boolean;
+    hrPayrollUpdates?: boolean;
+    billingNotices?: boolean;
+    trainingNotices?: boolean;
+  }) => Promise<NotificationPreferenceRecord | null>;
+  refreshAttendance: (periodLabel?: string, payableDays?: number) => Promise<void>;
+  logAttendanceEntry: (
+    input: Record<string, unknown>,
+  ) => Promise<MutationResult<AttendanceLedgerRecord>>;
+  setAttendanceStatus: (id: string, status: AttendanceRecordStatus) => Promise<void>;
+  submitLeaveRequest: (
+    input: Record<string, unknown>,
+  ) => Promise<MutationResult<LeaveRequestRecord>>;
+  setLeaveStatus: (id: string, status: LeaveRequestStatus) => Promise<void>;
+  searchWorkspace: (
+    query: string,
+    domain?: PortalSearchDomain,
+  ) => Promise<PortalSearchResult[]>;
   isHydrated: boolean;
 }
 
@@ -168,6 +209,18 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
   const [blogArticles, setBlogArticles] = useState<BlogArticleRecord[]>(() =>
     INITIAL_BLOG_ARTICLES.filter((a) => a.status === "published"),
   );
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceLedgerRecord[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequestRecord[]>([]);
+  const [attendanceSummaries, setAttendanceSummaries] = useState<
+    AssignmentAttendanceSummary[]
+  >([]);
+  const [workerAssignments, setWorkerAssignments] = useState<StaffingAssignmentRecord[]>([]);
+  const [workerPayrollRuns, setWorkerPayrollRuns] = useState<PayrollRecord[]>([]);
+  const [notifications, setNotifications] = useState<InAppNotificationRecord[]>([]);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
+  const [notificationPreferences, setNotificationPreferences] =
+    useState<NotificationPreferenceRecord | null>(null);
+  const [outboxEvents, setOutboxEvents] = useState<OutboxEventRecord[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
 
   const refreshAuditLogs = useCallback(async () => {
@@ -184,6 +237,75 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
       // Keep current audit logs offline
     }
   }, [authFetch, user]);
+
+  const refreshNotifications = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await authFetch("/api/notifications");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        notifications?: InAppNotificationRecord[];
+        unreadCount?: number;
+        preferences?: NotificationPreferenceRecord;
+        outboxEvents?: OutboxEventRecord[];
+      };
+      if (Array.isArray(data.notifications)) {
+        setNotifications(data.notifications);
+        setUnreadNotificationCount(
+          typeof data.unreadCount === "number"
+            ? data.unreadCount
+            : data.notifications.filter((item) => !item.isRead).length,
+        );
+      }
+      if (data.preferences) {
+        setNotificationPreferences(data.preferences);
+      }
+      if (Array.isArray(data.outboxEvents)) {
+        setOutboxEvents(data.outboxEvents);
+      }
+    } catch {
+      // Retain existing notifications snapshot on transient error
+    }
+  }, [authFetch, user]);
+
+  const refreshAttendance = useCallback(
+    async (periodLabel = "December 2026", payableDays = 26) => {
+      if (!user) return;
+      try {
+        const params = new URLSearchParams({
+          periodLabel,
+          payableDays: String(payableDays),
+        });
+        const res = await authFetch(`/api/attendance?${params.toString()}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          attendanceRecords?: AttendanceLedgerRecord[];
+          leaveRequests?: LeaveRequestRecord[];
+          summaries?: AssignmentAttendanceSummary[];
+          workerAssignments?: StaffingAssignmentRecord[];
+          workerPayrollRuns?: PayrollRecord[];
+        };
+        if (Array.isArray(data.attendanceRecords)) {
+          setAttendanceRecords(data.attendanceRecords);
+        }
+        if (Array.isArray(data.leaveRequests)) {
+          setLeaveRequests(data.leaveRequests);
+        }
+        if (Array.isArray(data.summaries)) {
+          setAttendanceSummaries(data.summaries);
+        }
+        if (Array.isArray(data.workerAssignments)) {
+          setWorkerAssignments(data.workerAssignments);
+        }
+        if (Array.isArray(data.workerPayrollRuns)) {
+          setWorkerPayrollRuns(data.workerPayrollRuns);
+        }
+      } catch {
+        // Keep current attendance snapshot on transient errors
+      }
+    },
+    [authFetch, user],
+  );
 
   // Derive authenticated user identity cleanly without cascading effect renders
   const effectiveCandidateProfile: CandidateProfileDraft = user
@@ -251,6 +373,15 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           setTrainingRegistrations([]);
           setPartners([]);
           setAuditLogs([]);
+          setAttendanceRecords([]);
+          setLeaveRequests([]);
+          setAttendanceSummaries([]);
+          setWorkerAssignments([]);
+          setWorkerPayrollRuns([]);
+          setNotifications([]);
+          setUnreadNotificationCount(0);
+          setNotificationPreferences(null);
+          setOutboxEvents([]);
           setIsHydrated(true);
         }
         return;
@@ -272,6 +403,8 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           trnRes,
           prtRes,
           audRes,
+          attRes,
+          ntfRes,
         ] = await Promise.all([
           authFetch("/api/applications"),
           authFetch("/api/interviews"),
@@ -291,6 +424,8 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
             : Promise.resolve(null),
           isStaffOrAdmin ? authFetch("/api/partners") : Promise.resolve(null),
           isStaffOrAdmin ? authFetch("/api/audit") : Promise.resolve(null),
+          authFetch("/api/attendance"),
+          authFetch("/api/notifications"),
         ]);
 
         if (!active) return;
@@ -344,6 +479,47 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         if (audRes?.ok) {
           const data = (await audRes.json()) as { auditLogs?: AuditLogEntry[] };
           setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
+        }
+        if (attRes?.ok) {
+          const data = (await attRes.json()) as {
+            attendanceRecords?: AttendanceLedgerRecord[];
+            leaveRequests?: LeaveRequestRecord[];
+            summaries?: AssignmentAttendanceSummary[];
+            workerAssignments?: StaffingAssignmentRecord[];
+            workerPayrollRuns?: PayrollRecord[];
+          };
+          setAttendanceRecords(
+            Array.isArray(data.attendanceRecords) ? data.attendanceRecords : [],
+          );
+          setLeaveRequests(
+            Array.isArray(data.leaveRequests) ? data.leaveRequests : [],
+          );
+          setAttendanceSummaries(
+            Array.isArray(data.summaries) ? data.summaries : [],
+          );
+          setWorkerAssignments(
+            Array.isArray(data.workerAssignments) ? data.workerAssignments : [],
+          );
+          setWorkerPayrollRuns(
+            Array.isArray(data.workerPayrollRuns) ? data.workerPayrollRuns : [],
+          );
+        }
+        if (ntfRes?.ok) {
+          const data = (await ntfRes.json()) as {
+            notifications?: InAppNotificationRecord[];
+            unreadCount?: number;
+            preferences?: NotificationPreferenceRecord;
+            outboxEvents?: OutboxEventRecord[];
+          };
+          const list = Array.isArray(data.notifications) ? data.notifications : [];
+          setNotifications(list);
+          setUnreadNotificationCount(
+            typeof data.unreadCount === "number"
+              ? data.unreadCount
+              : list.filter((item) => !item.isRead).length,
+          );
+          setNotificationPreferences(data.preferences ?? null);
+          setOutboxEvents(Array.isArray(data.outboxEvents) ? data.outboxEvents : []);
         }
       } catch {
         // Fail closed cleanly without populating mock records
@@ -432,8 +608,9 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         );
       }
       void refreshAuditLogs();
+      void refreshNotifications();
     },
-    [authFetch, refreshAuditLogs],
+    [authFetch, refreshAuditLogs, refreshNotifications],
   );
 
   const setEnquiryStatus = useCallback(
@@ -470,8 +647,9 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         );
       }
       void refreshAuditLogs();
+      void refreshNotifications();
     },
-    [authFetch, refreshAuditLogs],
+    [authFetch, refreshAuditLogs, refreshNotifications],
   );
 
   const publishJob = useCallback(
@@ -548,12 +726,13 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           ),
         );
         void refreshAuditLogs();
+        void refreshNotifications();
         return { ok: true, record: data.interview };
       } catch {
         return { ok: false, error: "Network error while scheduling interview." };
       }
     },
-    [authFetch, refreshAuditLogs],
+    [authFetch, refreshAuditLogs, refreshNotifications],
   );
 
   const updateInterviewStatus = useCallback(
@@ -663,8 +842,9 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         );
       }
       void refreshAuditLogs();
+      void refreshNotifications();
     },
-    [authFetch, refreshAuditLogs],
+    [authFetch, refreshAuditLogs, refreshNotifications],
   );
 
   const createClientInvoice = useCallback(
@@ -686,12 +866,13 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         }
         setInvoices((prev) => [data.invoice!, ...prev]);
         void refreshAuditLogs();
+        void refreshNotifications();
         return { ok: true, record: data.invoice };
       } catch {
         return { ok: false, error: "Network error issuing invoice." };
       }
     },
-    [authFetch, refreshAuditLogs],
+    [authFetch, refreshAuditLogs, refreshNotifications],
   );
 
   const updateClientInvoice = useCallback(
@@ -712,8 +893,9 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         );
       }
       void refreshAuditLogs();
+      void refreshNotifications();
     },
-    [authFetch, refreshAuditLogs],
+    [authFetch, refreshAuditLogs, refreshNotifications],
   );
 
   const submitSupportTicket = useCallback(
@@ -761,8 +943,9 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         );
       }
       void refreshAuditLogs();
+      void refreshNotifications();
     },
-    [authFetch, refreshAuditLogs],
+    [authFetch, refreshAuditLogs, refreshNotifications],
   );
 
   const registerForTraining = useCallback(
@@ -814,8 +997,9 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         );
       }
       void refreshAuditLogs();
+      void refreshNotifications();
     },
-    [authFetch, refreshAuditLogs],
+    [authFetch, refreshAuditLogs, refreshNotifications],
   );
 
   const submitPartnerReferral = useCallback(
@@ -910,6 +1094,195 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
     [authFetch, refreshAuditLogs],
   );
 
+  const logAttendanceEntry = useCallback(
+    async (
+      input: Record<string, unknown>,
+    ): Promise<MutationResult<AttendanceLedgerRecord>> => {
+      try {
+        const res = await authFetch("/api/attendance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...input, kind: "attendance" }),
+        });
+        const data = (await res.json()) as {
+          attendanceRecord?: AttendanceLedgerRecord;
+          error?: string;
+        };
+        if (!res.ok || !data.attendanceRecord) {
+          return { ok: false, error: data.error ?? "Unable to log attendance entry." };
+        }
+        setAttendanceRecords((prev) => [data.attendanceRecord!, ...prev]);
+        void refreshAttendance(data.attendanceRecord.periodLabel);
+        void refreshAuditLogs();
+        return { ok: true, record: data.attendanceRecord };
+      } catch {
+        return { ok: false, error: "Network error while recording attendance." };
+      }
+    },
+    [authFetch, refreshAttendance, refreshAuditLogs],
+  );
+
+  const setAttendanceStatus = useCallback(
+    async (id: string, status: AttendanceRecordStatus) => {
+      const res = await authFetch("/api/attendance", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "attendance", id, status }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        attendanceRecord?: AttendanceLedgerRecord;
+      };
+      if (data.attendanceRecord) {
+        setAttendanceRecords((prev) =>
+          prev.map((item) => (item.id === id ? data.attendanceRecord! : item)),
+        );
+        void refreshAttendance(data.attendanceRecord.periodLabel);
+      }
+      void refreshAuditLogs();
+    },
+    [authFetch, refreshAttendance, refreshAuditLogs],
+  );
+
+  const submitLeaveRequest = useCallback(
+    async (
+      input: Record<string, unknown>,
+    ): Promise<MutationResult<LeaveRequestRecord>> => {
+      try {
+        const res = await authFetch("/api/attendance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...input, kind: "leave" }),
+        });
+        const data = (await res.json()) as {
+          leaveRequest?: LeaveRequestRecord;
+          error?: string;
+        };
+        if (!res.ok || !data.leaveRequest) {
+          return { ok: false, error: data.error ?? "Unable to submit leave request." };
+        }
+        setLeaveRequests((prev) => [data.leaveRequest!, ...prev]);
+        void refreshAttendance();
+        void refreshAuditLogs();
+        void refreshNotifications();
+        return { ok: true, record: data.leaveRequest };
+      } catch {
+        return { ok: false, error: "Network error while submitting leave request." };
+      }
+    },
+    [authFetch, refreshAttendance, refreshAuditLogs, refreshNotifications],
+  );
+
+  const setLeaveStatus = useCallback(
+    async (id: string, status: LeaveRequestStatus) => {
+      const res = await authFetch("/api/attendance", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "leave", id, status }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { leaveRequest?: LeaveRequestRecord };
+      if (data.leaveRequest) {
+        setLeaveRequests((prev) =>
+          prev.map((item) => (item.id === id ? data.leaveRequest! : item)),
+        );
+        void refreshAttendance();
+      }
+      void refreshAuditLogs();
+      void refreshNotifications();
+    },
+    [authFetch, refreshAttendance, refreshAuditLogs, refreshNotifications],
+  );
+
+  const markNotificationAsRead = useCallback(
+    async (notificationId: string) => {
+      const res = await authFetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_read", notificationId }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        notification?: InAppNotificationRecord;
+        unreadCount?: number;
+      };
+      if (data.notification) {
+        setNotifications((prev) =>
+          prev.map((item) => (item.id === notificationId ? data.notification! : item)),
+        );
+      }
+      if (typeof data.unreadCount === "number") {
+        setUnreadNotificationCount(data.unreadCount);
+      }
+    },
+    [authFetch],
+  );
+
+  const markAllNotificationsAsRead = useCallback(async () => {
+    const res = await authFetch("/api/notifications", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "mark_all_read" }),
+    });
+    if (!res.ok) return;
+    const nowIso = new Date().toISOString();
+    setNotifications((prev) =>
+      prev.map((item) => (item.isRead ? item : { ...item, isRead: true, readAt: nowIso })),
+    );
+    setUnreadNotificationCount(0);
+  }, [authFetch]);
+
+  const saveNotificationPreferences = useCallback(
+    async (patch: {
+      recruitmentUpdates?: boolean;
+      hrPayrollUpdates?: boolean;
+      billingNotices?: boolean;
+      trainingNotices?: boolean;
+    }): Promise<NotificationPreferenceRecord | null> => {
+      try {
+        const res = await authFetch("/api/notifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "update_preferences", preferences: patch }),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          preferences?: NotificationPreferenceRecord;
+        };
+        if (data.preferences) {
+          setNotificationPreferences(data.preferences);
+          return data.preferences;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    [authFetch],
+  );
+
+  const searchWorkspace = useCallback(
+    async (
+      query: string,
+      domain: PortalSearchDomain = "all",
+    ): Promise<PortalSearchResult[]> => {
+      if (!user || query.trim().length < 2) return [];
+      try {
+        const params = new URLSearchParams({
+          q: query.trim(),
+          domain,
+        });
+        const res = await authFetch(`/api/search?${params.toString()}`);
+        if (!res.ok) return [];
+        const data = (await res.json()) as { results?: PortalSearchResult[] };
+        return Array.isArray(data.results) ? data.results : [];
+      } catch {
+        return [];
+      }
+    },
+    [authFetch, user],
+  );
+
   return (
     <WorkspaceStoreContext.Provider
       value={{
@@ -955,6 +1328,25 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         blogArticles,
         createBlogPost,
         setBlogStatus,
+        attendanceRecords,
+        leaveRequests,
+        attendanceSummaries,
+        workerAssignments,
+        workerPayrollRuns,
+        notifications,
+        unreadNotificationCount,
+        notificationPreferences,
+        outboxEvents,
+        refreshNotifications,
+        markNotificationAsRead,
+        markAllNotificationsAsRead,
+        saveNotificationPreferences,
+        refreshAttendance,
+        logAttendanceEntry,
+        setAttendanceStatus,
+        submitLeaveRequest,
+        setLeaveStatus,
+        searchWorkspace,
         isHydrated,
       }}
     >

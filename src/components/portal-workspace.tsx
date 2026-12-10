@@ -8,6 +8,8 @@ import { ArrowRightIcon, CheckIcon } from "./icons";
 import { AdminGovernanceView } from "./portal/admin-governance-view";
 import { CandidatePortalView } from "./portal/candidate-portal-view";
 import { EmployerPortalView } from "./portal/employer-portal-view";
+import { NotificationsCenterPanel } from "./portal/notifications-center-panel";
+import { PortalSearchBar } from "./portal/portal-search-bar";
 import { StaffRecruitmentView } from "./portal/staff-recruitment-view";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
@@ -304,6 +306,30 @@ function PortalWorkspaceInner() {
             </div>
           ) : (
             <div className="mt-6 space-y-8">
+              <NotificationsCenterPanel />
+
+              <PortalSearchBar
+                role={activeRoleView}
+                onSelectPortalResult={(item) => {
+                  if (
+                    user.role === "admin" &&
+                    (item.domain === "jobs" ||
+                      item.domain === "applications" ||
+                      item.domain === "interviews" ||
+                      item.domain === "requirements" ||
+                      item.domain === "assignments" ||
+                      item.domain === "attendance" ||
+                      item.domain === "leave" ||
+                      item.domain === "payroll" ||
+                      item.domain === "training" ||
+                      item.domain === "partners" ||
+                      item.domain === "blog")
+                  ) {
+                    setAdminViewMode("staff");
+                  }
+                }}
+              />
+
               {/* Role-scoped Summary Strip */}
               <div className="grid gap-4 sm:grid-cols-4">
                 <div className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-4">
