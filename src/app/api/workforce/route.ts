@@ -1,8 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncAssignmentToPostgres,
+  syncAuditLogsToPostgres,
+  syncNotificationsToPostgres,
+  syncOutboxEventsToPostgres,
+  syncPayrollToPostgres,
+} from "@/lib/database/ycs-repository";
 import {
   createAssignment,
   createPayrollRun,
+  getLatestAuditLogs,
+  getLatestNotifications,
+  getLatestOutboxEvents,
   listAssignments,
   listPayrollRuns,
   updateAssignmentStatus,
@@ -23,10 +34,11 @@ const ALLOWED_PAYROLL_STATUSES: readonly PayrollStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   if (hasAllowedRole(session, ["staff", "admin"])) {
     return NextResponse.json({
@@ -54,16 +66,14 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may manage workforce assignments and payroll." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage:
+      "Only YCS staff or administrators may manage workforce assignments and payroll.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: Record<string, unknown>;
   try {
@@ -77,6 +87,8 @@ export async function POST(request: NextRequest) {
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
+    await syncPayrollToPostgres(result.record);
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
     return NextResponse.json({ payrollRun: result.record }, { status: 201 });
   }
 
@@ -84,20 +96,20 @@ export async function POST(request: NextRequest) {
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
+  await syncAssignmentToPostgres(result.record);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
   return NextResponse.json({ assignment: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may update workforce or payroll statuses." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage:
+      "Only YCS staff or administrators may update workforce or payroll statuses.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: { kind?: unknown; id?: unknown; status?: unknown };
   try {
@@ -121,6 +133,12 @@ export async function PATCH(request: NextRequest) {
     if (!updated) {
       return NextResponse.json({ error: "Payroll record not found." }, { status: 404 });
     }
+    await syncPayrollToPostgres(updated);
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+    if (status === "Approved") {
+      await syncNotificationsToPostgres(getLatestNotifications(2));
+      await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+    }
     return NextResponse.json({ payrollRun: updated });
   }
 
@@ -133,5 +151,7 @@ export async function PATCH(request: NextRequest) {
   if (!updated) {
     return NextResponse.json({ error: "Assignment not found." }, { status: 404 });
   }
+  await syncAssignmentToPostgres(updated);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
   return NextResponse.json({ assignment: updated });
 }

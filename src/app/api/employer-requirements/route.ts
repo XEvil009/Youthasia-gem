@@ -1,7 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncAuditLogsToPostgres,
+  syncEmployerRequirementToPostgres,
+  syncNotificationsToPostgres,
+  syncOutboxEventsToPostgres,
+} from "@/lib/database/ycs-repository";
 import {
   createEmployerRequirement,
+  getLatestAuditLogs,
+  getLatestNotifications,
+  getLatestOutboxEvents,
   listEmployerRequirements,
   updateEmployerRequirementStatus,
 } from "@/modules/platform/store";
@@ -14,10 +24,11 @@ const ALLOWED_STATUSES: readonly RequirementReviewStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const allReqs = listEmployerRequirements();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -39,6 +50,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  await hydrateStoreFromPostgres();
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -54,20 +67,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
+  await syncEmployerRequirementToPostgres(result.record);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
   return NextResponse.json({ requirement: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may verify hiring mandates." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage: "Only YCS staff or administrators may verify hiring mandates.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: { id?: unknown; status?: unknown };
   try {
@@ -97,6 +110,11 @@ export async function PATCH(request: NextRequest) {
       { status: 404 },
     );
   }
+
+  await syncEmployerRequirementToPostgres(updated);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  await syncNotificationsToPostgres(getLatestNotifications(2));
+  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
 
   return NextResponse.json({ requirement: updated });
 }

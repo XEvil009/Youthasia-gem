@@ -1,22 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveRequestSession } from "@/lib/auth/session-auth";
+import { requireVerifiedSession } from "@/lib/auth/session-auth";
+import { hydrateStoreFromPostgres } from "@/lib/database/ycs-repository";
 import { searchPortalRecords } from "@/modules/platform/store";
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json(
-      { error: "Authentication required to search workspace records." },
-      { status: 401 },
-    );
-  }
+  await hydrateStoreFromPostgres();
 
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json(
-      { error: "Suspended accounts cannot query workspace search." },
-      { status: 403 },
-    );
-  }
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const query = request.nextUrl.searchParams.get("q") ?? "";
   const domain = request.nextUrl.searchParams.get("domain") ?? "all";
@@ -25,9 +17,11 @@ export async function GET(request: NextRequest) {
 
   const { results, domain: resolvedDomain, normalizedQuery } = searchPortalRecords(
     {
+      userId: session.sub,
       email: session.email,
       role: session.role,
       accountStatus: session.accountStatus,
+      emailVerified: session.emailVerified,
       organizationName: session.organizationName,
     },
     query,

@@ -40,6 +40,7 @@ function AuthGatePanelInner({
   const [adminName, setAdminName] = useState("");
   const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
+  const [adminBootstrapToken, setAdminBootstrapToken] = useState("");
 
   // Staff Invite form
   const [inviteToken, setInviteToken] = useState(inviteParam);
@@ -97,6 +98,7 @@ function AuthGatePanelInner({
       email: adminEmail,
       fullName: adminName,
       password: adminPassword,
+      bootstrapToken: adminBootstrapToken,
     });
     setSubmitting(false);
     if (!res.ok) {
@@ -431,22 +433,41 @@ function AuthGatePanelInner({
               />
             </div>
           </div>
-          <div>
-            <label
-              htmlFor="auth-adm-pass"
-              className="block font-semibold text-[var(--ycs-color-primary)]"
-            >
-              Administrator password (minimum 8 characters)
-            </label>
-            <input
-              id="auth-adm-pass"
-              type="password"
-              required
-              minLength={8}
-              value={adminPassword}
-              onChange={(e) => setAdminPassword(e.target.value)}
-              className="mt-1.5 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3.5 py-2 text-sm"
-            />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="auth-adm-pass"
+                className="block font-semibold text-[var(--ycs-color-primary)]"
+              >
+                Administrator password (minimum 8 characters)
+              </label>
+              <input
+                id="auth-adm-pass"
+                type="password"
+                required
+                minLength={8}
+                value={adminPassword}
+                onChange={(e) => setAdminPassword(e.target.value)}
+                className="mt-1.5 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3.5 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="auth-adm-token"
+                className="block font-semibold text-[var(--ycs-color-primary)]"
+              >
+                Server bootstrap token
+              </label>
+              <input
+                id="auth-adm-token"
+                type="password"
+                required
+                value={adminBootstrapToken}
+                onChange={(e) => setAdminBootstrapToken(e.target.value)}
+                placeholder="Matches YCS_ADMIN_BOOTSTRAP_TOKEN"
+                className="mt-1.5 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3.5 py-2 text-sm"
+              />
+            </div>
           </div>
           <button
             type="submit"

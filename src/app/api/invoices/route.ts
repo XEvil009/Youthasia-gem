@@ -1,8 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncAuditLogsToPostgres,
+  syncInvoiceToPostgres,
+  syncNotificationsToPostgres,
+  syncOutboxEventsToPostgres,
+} from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
   createInvoice,
+  getLatestAuditLogs,
+  getLatestNotifications,
+  getLatestOutboxEvents,
   listEmployerRequirements,
   listInvoices,
   updateInvoice,
@@ -17,10 +27,11 @@ const ALLOWED_STATUSES: readonly InvoiceStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const allInvoices = listInvoices();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -43,16 +54,13 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may issue client invoices." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage: "Only YCS staff or administrators may issue client invoices.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: Record<string, unknown>;
   try {
@@ -65,6 +73,11 @@ export async function POST(request: NextRequest) {
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
+
+  await syncInvoiceToPostgres(result.record);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  await syncNotificationsToPostgres(getLatestNotifications(2));
+  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
 
   const orgContact = listEmployerRequirements().find(
     (req) =>
@@ -95,16 +108,13 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may reconcile invoices." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage: "Only YCS staff or administrators may reconcile invoices.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: { id?: unknown; status?: unknown; paymentReference?: unknown };
   try {
@@ -134,6 +144,11 @@ export async function PATCH(request: NextRequest) {
   if (!updated) {
     return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
   }
+
+  await syncInvoiceToPostgres(updated);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  await syncNotificationsToPostgres(getLatestNotifications(2));
+  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
 
   return NextResponse.json({ invoice: updated });
 }

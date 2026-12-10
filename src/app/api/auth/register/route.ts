@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { registerPublicAccount } from "@/lib/auth/session-auth";
+import { extractClientIpKey, registerPublicAccount } from "@/lib/auth/session-auth";
+import { syncAuditLogsToPostgres } from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
-import { recordAuditEvent } from "@/modules/platform/store";
+import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
 
 export async function POST(request: NextRequest) {
   let body: {
@@ -23,9 +24,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const result = registerPublicAccount(body);
+  const result = await registerPublicAccount({
+    ...body,
+    clientIpKey: extractClientIpKey(request),
+  });
   if (!result.ok) {
-    return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json(
+      { error: result.error },
+      {
+        status: result.status,
+        headers: result.retryAfterSeconds
+          ? { "Retry-After": String(result.retryAfterSeconds) }
+          : undefined,
+      },
+    );
   }
 
   recordAuditEvent(
@@ -34,6 +46,7 @@ export async function POST(request: NextRequest) {
     result.user.id,
     `Registered ${result.user.role} account for ${result.user.email} (${result.user.accountStatus}).`,
   );
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   await dispatchTransactionalEmail({
     recipientEmail: result.user.email,
@@ -45,7 +58,7 @@ export async function POST(request: NextRequest) {
     template: {
       kind: "account_verification",
       recipientName: result.user.fullName,
-      verificationCode: result.verificationCodePreview,
+      verificationCode: result.otpForMailerOnly,
     },
   });
 
@@ -53,7 +66,7 @@ export async function POST(request: NextRequest) {
     {
       user: result.user,
       token: result.token,
-      verificationCodePreview: result.verificationCodePreview,
+      verificationRequired: true,
     },
     { status: 201 },
   );

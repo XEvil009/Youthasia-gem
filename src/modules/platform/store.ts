@@ -702,10 +702,21 @@ export function listApplications(): JobApplicationRecord[] {
   return [...getApplicationStore()];
 }
 
+export function doesCandidateOwnApplication(
+  app: JobApplicationRecord,
+  scope: { userId?: string; email: string },
+): boolean {
+  if (app.candidateUserId && scope.userId) {
+    return app.candidateUserId === scope.userId;
+  }
+  return !app.candidateUserId && app.candidateEmail.toLowerCase() === scope.email.trim().toLowerCase();
+}
+
 export function createJobApplication(input: {
   jobId?: unknown;
   candidateName?: unknown;
   candidateEmail?: unknown;
+  candidateUserId?: unknown;
   candidatePhone?: unknown;
   currentLocation?: unknown;
   experienceYears?: unknown;
@@ -780,6 +791,11 @@ export function createJobApplication(input: {
     };
   }
 
+  const candidateUserId =
+    typeof input.candidateUserId === "string" && input.candidateUserId.trim()
+      ? input.candidateUserId.trim()
+      : undefined;
+
   const record: JobApplicationRecord = {
     id: `app-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     referenceCode: nextReferenceCode("YCS-APP"),
@@ -789,6 +805,7 @@ export function createJobApplication(input: {
     employerDisplay: job.employerDisplay,
     candidateName,
     candidateEmail,
+    ...(candidateUserId ? { candidateUserId } : {}),
     candidatePhone,
     currentLocation,
     experienceYears: experienceYears || "Not specified",
@@ -2293,7 +2310,12 @@ export function searchPortalRecords(
     ? (rawDomain as PortalSearchDomain)
     : "all";
 
-  if (normalizedQuery.length < 2 || scope.accountStatus === "suspended") {
+  if (
+    normalizedQuery.length < 2 ||
+    scope.accountStatus === "suspended" ||
+    scope.accountStatus === "pending_verification" ||
+    scope.emailVerified === false
+  ) {
     return { results: [], domain, normalizedQuery };
   }
 
@@ -2353,7 +2375,7 @@ export function searchPortalRecords(
   const allApps = getApplicationStore();
   if (isCandidate) {
     for (const app of allApps) {
-      if (app.candidateEmail.toLowerCase() === emailLower) {
+      if (doesCandidateOwnApplication(app, { userId: scope.userId, email: emailLower })) {
         ownApplicationIds.add(app.id);
       }
     }
@@ -2364,7 +2386,8 @@ export function searchPortalRecords(
       const visible =
         isStaffOrAdmin ||
         (isActiveEmployer && app.employerDisplay.toLowerCase() === orgLower) ||
-        (isCandidate && app.candidateEmail.toLowerCase() === emailLower);
+        (isCandidate &&
+          doesCandidateOwnApplication(app, { userId: scope.userId, email: emailLower }));
       if (!visible) continue;
       if (
         includesNormalized(
@@ -2714,7 +2737,13 @@ function isNotificationVisibleToScope(
   item: InAppNotificationRecord,
   scope: SearchSessionScope,
 ): boolean {
-  if (scope.accountStatus === "suspended") return false;
+  if (
+    scope.accountStatus === "suspended" ||
+    scope.accountStatus === "pending_verification" ||
+    scope.emailVerified === false
+  ) {
+    return false;
+  }
   const emailLower = scope.email.trim().toLowerCase();
   const orgLower = scope.organizationName.trim().toLowerCase();
 
@@ -2861,7 +2890,13 @@ function isDocumentVisibleToScope(
   doc: DocumentRecord,
   scope: SearchSessionScope,
 ): boolean {
-  if (scope.accountStatus === "suspended") return false;
+  if (
+    scope.accountStatus === "suspended" ||
+    scope.accountStatus === "pending_verification" ||
+    scope.emailVerified === false
+  ) {
+    return false;
+  }
   if (scope.role === "staff" || scope.role === "admin") return true;
 
   const emailLower = scope.email.trim().toLowerCase();
@@ -3032,7 +3067,13 @@ export function getInvoiceById(invoiceId: string): InvoiceRecord | null {
 }
 
 export function listScopedPaymentOrders(scope: SearchSessionScope): PaymentOrderRecord[] {
-  if (scope.accountStatus === "suspended") return [];
+  if (
+    scope.accountStatus === "suspended" ||
+    scope.accountStatus === "pending_verification" ||
+    scope.emailVerified === false
+  ) {
+    return [];
+  }
   const orders = getPaymentOrderStore();
   if (scope.role === "staff" || scope.role === "admin") {
     return orders.map((item) => ({ ...item }));
@@ -3202,6 +3243,94 @@ export function reconcileRazorpayWebhook(input: {
     invoice: { ...invoice },
   };
 }
+
+/* ==================== MULTI-INSTANCE HYDRATION & WRITE-THROUGH HELPERS ==================== */
+
+export interface WorkspaceSnapshot {
+  jobs?: YcsJob[];
+  enquiries?: EnquiryRecord[];
+  applications?: JobApplicationRecord[];
+  requirements?: EmployerRequirementRecord[];
+  interviews?: InterviewRecord[];
+  assignments?: StaffingAssignmentRecord[];
+  attendanceRecords?: AttendanceLedgerRecord[];
+  leaveRequests?: LeaveRequestRecord[];
+  payrollRuns?: PayrollRecord[];
+  invoices?: InvoiceRecord[];
+  supportTickets?: SupportTicketRecord[];
+  trainingRegistrations?: TrainingRegistrationRecord[];
+  partners?: PartnerReferralRecord[];
+  auditLogs?: AuditLogEntry[];
+  blogArticles?: BlogArticleRecord[];
+  notifications?: InAppNotificationRecord[];
+  notificationPrefs?: Record<string, NotificationPreferenceRecord>;
+  outboxEvents?: OutboxEventRecord[];
+  documents?: DocumentRecord[];
+  paymentOrders?: PaymentOrderRecord[];
+}
+
+export function hydrateWorkspaceSnapshot(snapshot: WorkspaceSnapshot): void {
+  if (snapshot.jobs) globalForYcsStore.__ycsJobs = snapshot.jobs;
+  if (snapshot.enquiries) globalForYcsStore.__ycsEnquiries = snapshot.enquiries;
+  if (snapshot.applications) globalForYcsStore.__ycsApplications = snapshot.applications;
+  if (snapshot.requirements) {
+    globalForYcsStore.__ycsEmployerRequirements = snapshot.requirements;
+  }
+  if (snapshot.interviews) globalForYcsStore.__ycsInterviews = snapshot.interviews;
+  if (snapshot.assignments) globalForYcsStore.__ycsAssignments = snapshot.assignments;
+  if (snapshot.attendanceRecords) {
+    globalForYcsStore.__ycsAttendanceRecords = snapshot.attendanceRecords;
+  }
+  if (snapshot.leaveRequests) globalForYcsStore.__ycsLeaveRequests = snapshot.leaveRequests;
+  if (snapshot.payrollRuns) globalForYcsStore.__ycsPayrollRuns = snapshot.payrollRuns;
+  if (snapshot.invoices) globalForYcsStore.__ycsInvoices = snapshot.invoices;
+  if (snapshot.supportTickets) globalForYcsStore.__ycsSupportTickets = snapshot.supportTickets;
+  if (snapshot.trainingRegistrations) {
+    globalForYcsStore.__ycsTrainingRegistrations = snapshot.trainingRegistrations;
+  }
+  if (snapshot.partners) globalForYcsStore.__ycsPartners = snapshot.partners;
+  if (snapshot.auditLogs) globalForYcsStore.__ycsAuditLogs = snapshot.auditLogs;
+  if (snapshot.blogArticles) globalForYcsStore.__ycsBlogArticles = snapshot.blogArticles;
+  if (snapshot.notifications) globalForYcsStore.__ycsNotifications = snapshot.notifications;
+  if (snapshot.notificationPrefs) {
+    globalForYcsStore.__ycsNotificationPrefs = snapshot.notificationPrefs;
+  }
+  if (snapshot.outboxEvents) globalForYcsStore.__ycsOutboxEvents = snapshot.outboxEvents;
+  if (snapshot.documents) globalForYcsStore.__ycsDocuments = snapshot.documents;
+  if (snapshot.paymentOrders) globalForYcsStore.__ycsPaymentOrders = snapshot.paymentOrders;
+}
+
+export function getLatestAuditLogs(count = 1): AuditLogEntry[] {
+  return getAuditStore().slice(0, count).map((item) => ({ ...item }));
+}
+
+export function getLatestNotifications(count = 2): InAppNotificationRecord[] {
+  return getNotificationStore().slice(0, count).map((item) => ({ ...item }));
+}
+
+export function getLatestOutboxEvents(count = 2): OutboxEventRecord[] {
+  return getOutboxStore().slice(0, count).map((item) => ({ ...item }));
+}
+
+export function getLatestAttendanceRecords(count = 1): AttendanceLedgerRecord[] {
+  return getAttendanceStore().slice(0, count).map((item) => ({ ...item }));
+}
+
+export function getApplicationById(id: string): JobApplicationRecord | null {
+  const item = getApplicationStore().find((a) => a.id === id);
+  return item ? { ...item } : null;
+}
+
+export function getEmployerRequirementById(id: string): EmployerRequirementRecord | null {
+  const item = getRequirementStore().find((r) => r.id === id);
+  return item ? { ...item } : null;
+}
+
+export function getPayrollRunById(id: string): PayrollRecord | null {
+  const item = getPayrollStore().find((p) => p.id === id);
+  return item ? { ...item } : null;
+}
+
 
 
 

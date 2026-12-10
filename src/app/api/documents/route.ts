@@ -1,6 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
-import { syncDocumentMetadataToPostgres } from "@/lib/database/ycs-repository";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  type SessionPayload,
+} from "@/lib/auth/session-auth";
+import {
+  deleteDocumentFromPostgres,
+  hydrateStoreFromPostgres,
+  syncAuditLogsToPostgres,
+  syncDocumentMetadataToPostgres,
+} from "@/lib/database/ycs-repository";
 import {
   createPrivateSignedDownloadUrl,
   resolveBucketForCategory,
@@ -10,6 +19,7 @@ import {
 import {
   createDocumentRecord,
   deleteDocumentRecord,
+  getLatestAuditLogs,
   getScopedDocumentById,
   listScopedDocuments,
 } from "@/modules/platform/store";
@@ -21,28 +31,23 @@ const ALLOWED_CATEGORIES: readonly DocumentCategory[] = [
   "statement_archive",
 ];
 
-function toSessionScope(session: {
-  email: string;
-  role: "candidate" | "employer" | "staff" | "admin";
-  accountStatus: "active" | "pending_review" | "suspended";
-  organizationName: string;
-}): SearchSessionScope {
+function toSessionScope(session: SessionPayload): SearchSessionScope {
   return {
+    userId: session.sub,
     email: session.email,
     role: session.role,
     accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
     organizationName: session.organizationName,
   };
 }
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json({ error: "Account suspended." }, { status: 403 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const scope = toSessionScope(session);
   const signedId = request.nextUrl.searchParams.get("signedId")?.trim() ?? "";
@@ -77,13 +82,12 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json({ error: "Account suspended." }, { status: 403 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
+
   if (session.role === "employer" && session.accountStatus !== "active") {
     return NextResponse.json(
       { error: "Employer verification is required before uploading compliance contracts." },
@@ -197,18 +201,17 @@ export async function POST(request: NextRequest) {
   });
 
   await syncDocumentMetadataToPostgres(doc);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   return NextResponse.json({ document: doc }, { status: 201 });
 }
 
 export async function DELETE(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json({ error: "Account suspended." }, { status: 403 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const idFromQuery = request.nextUrl.searchParams.get("id")?.trim() ?? "";
   let docId = idFromQuery;
@@ -232,6 +235,9 @@ export async function DELETE(request: NextRequest) {
       { status: result.error?.includes("Only") ? 403 : 404 },
     );
   }
+
+  await deleteDocumentFromPostgres(docId);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   return NextResponse.json({ deleted: true, id: docId });
 }

@@ -1,7 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncAuditLogsToPostgres,
+  syncNotificationsToPostgres,
+  syncOutboxEventsToPostgres,
+  syncSupportTicketToPostgres,
+} from "@/lib/database/ycs-repository";
 import {
   createSupportTicket,
+  getLatestAuditLogs,
+  getLatestNotifications,
+  getLatestOutboxEvents,
   listSupportTickets,
   updateSupportTicket,
 } from "@/modules/platform/store";
@@ -14,10 +24,11 @@ const ALLOWED_STATUSES: readonly SupportTicketStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const allTickets = listSupportTickets();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -32,10 +43,11 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   let body: Record<string, unknown>;
   try {
@@ -64,20 +76,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
+  await syncSupportTicketToPostgres(result.record);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
   return NextResponse.json({ ticket: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may respond to support tickets." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage:
+      "Only YCS staff or administrators may respond to support tickets.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: { id?: unknown; status?: unknown; staffReply?: unknown };
   try {
@@ -107,6 +120,11 @@ export async function PATCH(request: NextRequest) {
   if (!updated) {
     return NextResponse.json({ error: "Support ticket not found." }, { status: 404 });
   }
+
+  await syncSupportTicketToPostgres(updated);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  await syncNotificationsToPostgres(getLatestNotifications(2));
+  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
 
   return NextResponse.json({ ticket: updated });
 }

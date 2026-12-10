@@ -28,13 +28,7 @@ const ROLE_DISPLAY_NAMES: Record<AuthRole, string> = {
 };
 
 function PortalWorkspaceInner() {
-  const {
-    user,
-    isLoading,
-    verificationCodePreview,
-    verifyEmail,
-    logout,
-  } = useAuth();
+  const { user, isLoading, verifyEmail, resendVerification, logout } = useAuth();
 
   const {
     jobs,
@@ -50,6 +44,7 @@ function PortalWorkspaceInner() {
   const [verifyCode, setVerifyCode] = useState("");
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
 
   if (isLoading) {
     return (
@@ -72,9 +67,10 @@ function PortalWorkspaceInner() {
     user.role === "admin" ? adminViewMode : user.role;
 
   const allowedTabs: readonly AuthRole[] =
-    user.role === "admin"
-      ? ["admin", "staff"]
-      : [user.role];
+    user.role === "admin" ? ["admin", "staff"] : [user.role];
+
+  const isEmailGated =
+    !user.emailVerified || user.accountStatus === "pending_verification";
 
   const handleVerifyEmail = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -85,8 +81,21 @@ function PortalWorkspaceInner() {
       setVerifyError(res.error);
       return;
     }
-    setVerifyMessage("Email verified successfully.");
+    setVerifyMessage("Email verified successfully. Workspace unlocked.");
     setVerifyCode("");
+  };
+
+  const handleResendCode = async () => {
+    setVerifyError(null);
+    setVerifyMessage(null);
+    setResending(true);
+    const res = await resendVerification();
+    setResending(false);
+    if (!res.ok) {
+      setVerifyError(res.error ?? "Unable to resend verification code.");
+      return;
+    }
+    setVerifyMessage(res.message ?? "Fresh verification code dispatched.");
   };
 
   return (
@@ -117,16 +126,19 @@ function PortalWorkspaceInner() {
                 className={`font-semibold ${
                   user.accountStatus === "active"
                     ? "text-[var(--ycs-color-success)]"
-                    : user.accountStatus === "pending_review"
+                    : user.accountStatus === "pending_review" ||
+                        user.accountStatus === "pending_verification"
                       ? "text-[var(--ycs-color-warning)]"
                       : "text-[var(--ycs-color-danger)]"
                 }`}
               >
                 {user.accountStatus === "active"
                   ? "Active"
-                  : user.accountStatus === "pending_review"
-                    ? "Pending Review"
-                    : "Suspended"}
+                  : user.accountStatus === "pending_verification"
+                    ? "Verify Email"
+                    : user.accountStatus === "pending_review"
+                      ? "Pending Review"
+                      : "Suspended"}
               </span>
             </div>
 
@@ -230,31 +242,22 @@ function PortalWorkspaceInner() {
           </div>
 
           {/* Email Verification Banner if unverified */}
-          {!user.emailVerified && (
+          {isEmailGated && (
             <div className="mt-5 rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-warning)]/35 bg-amber-50/75 p-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <p className="font-semibold text-[var(--ycs-color-primary)]">
-                    Verify your email address
+                    Verify your email address to activate portal access
                   </p>
                   <p className="mt-0.5 text-[var(--ycs-color-muted)]">
-                    Enter the 6-digit verification code sent for{" "}
+                    Enter the 6-digit verification code sent to{" "}
                     <span className="font-medium text-[var(--ycs-color-primary)]">
                       {user.email}
                     </span>
-                    {verificationCodePreview ? (
-                      <>
-                        {" "}
-                        (Preview code:{" "}
-                        <span className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
-                          {verificationCodePreview}
-                        </span>
-                        )
-                      </>
-                    ) : null}
+                    .
                   </p>
                 </div>
-                <form onSubmit={handleVerifyEmail} className="flex items-center gap-2">
+                <form onSubmit={handleVerifyEmail} className="flex flex-wrap items-center gap-2">
                   <input
                     aria-label="6-digit verification code"
                     type="text"
@@ -271,6 +274,14 @@ function PortalWorkspaceInner() {
                     className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-3 py-1.5 font-semibold text-white whitespace-nowrap"
                   >
                     Verify
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resending}
+                    onClick={() => void handleResendCode()}
+                    className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-white px-3 py-1.5 font-semibold text-[var(--ycs-color-primary)] hover:border-[var(--ycs-color-primary)] disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {resending ? "Sending..." : "Resend Code"}
                   </button>
                 </form>
               </div>
@@ -290,7 +301,7 @@ function PortalWorkspaceInner() {
             </div>
           )}
 
-          {user.role === "employer" && user.accountStatus === "pending_review" && (
+          {user.role === "employer" && user.accountStatus === "pending_review" && user.emailVerified && (
             <div className="mt-5 rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white px-5 py-4 text-xs text-[var(--ycs-color-muted)]">
               <span className="font-semibold text-[var(--ycs-color-primary)]">
                 Employer Account Verification Pending:
@@ -299,7 +310,20 @@ function PortalWorkspaceInner() {
             </div>
           )}
 
-          {!isHydrated ? (
+          {isEmailGated ? (
+            <div className="mt-6 rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-8 text-center">
+              <h2 className="font-display text-xl font-semibold text-[var(--ycs-color-primary)]">
+                Email Confirmation Required
+              </h2>
+              <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-[var(--ycs-color-muted)]">
+                To protect applicant privacy and prevent unauthorized account lookups, workspace applications, interview schedules, and documents remain locked until you enter the 6-digit confirmation code sent to{" "}
+                <span className="font-semibold text-[var(--ycs-color-primary)]">
+                  {user.email}
+                </span>
+                .
+              </p>
+            </div>
+          ) : !isHydrated ? (
             <div className="mt-6 space-y-4">
               <div className="h-24 animate-pulse rounded-[var(--ycs-radius-card)] bg-white border border-[var(--ycs-color-border)]" />
               <div className="h-48 animate-pulse rounded-[var(--ycs-radius-card)] bg-white border border-[var(--ycs-color-border)]" />

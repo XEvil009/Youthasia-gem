@@ -41,6 +41,7 @@ const TICKET_STATUSES: readonly SupportTicketStatus[] = [
 
 const ACCOUNT_STATES: readonly AccountVerificationState[] = [
   "active",
+  "pending_verification",
   "pending_review",
   "suspended",
 ];

@@ -1,8 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  isEmailRegistered,
+  requireVerifiedSession,
+  resolveRequestSession,
+} from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncApplicationToPostgres,
+  syncAuditLogsToPostgres,
+  syncNotificationsToPostgres,
+  syncOutboxEventsToPostgres,
+} from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
   createJobApplication,
+  doesCandidateOwnApplication,
+  getLatestAuditLogs,
+  getLatestNotifications,
+  getLatestOutboxEvents,
   listApplications,
   updateApplicationStage,
 } from "@/modules/platform/store";
@@ -17,10 +33,11 @@ const ALLOWED_STAGES: readonly ApplicationStage[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const allApplications = listApplications();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -29,8 +46,8 @@ export async function GET(request: NextRequest) {
 
   if (session.role === "candidate") {
     return NextResponse.json({
-      applications: allApplications.filter(
-        (app) => app.candidateEmail.toLowerCase() === session.email,
+      applications: allApplications.filter((app) =>
+        doesCandidateOwnApplication(app, { userId: session.sub, email: session.email }),
       ),
     });
   }
@@ -53,6 +70,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  await hydrateStoreFromPostgres();
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -64,9 +83,44 @@ export async function POST(request: NextRequest) {
   }
 
   const session = await resolveRequestSession(request);
+  if (session) {
+    if (
+      session.accountStatus === "suspended" ||
+      !session.emailVerified ||
+      session.accountStatus === "pending_verification"
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Verify your email address before applying from a signed-in account.",
+          code: "EMAIL_VERIFICATION_REQUIRED",
+        },
+        { status: 403 },
+      );
+    }
+  } else {
+    const rawEmail =
+      typeof body.candidateEmail === "string"
+        ? body.candidateEmail.trim().toLowerCase()
+        : "";
+    if (rawEmail && (await isEmailRegistered(rawEmail))) {
+      return NextResponse.json(
+        {
+          error:
+            "An account already exists for this email address. Please sign in and verify your email to apply.",
+        },
+        { status: 409 },
+      );
+    }
+  }
+
   const payload =
     session && session.role === "candidate"
-      ? { ...body, candidateEmail: session.email }
+      ? {
+          ...body,
+          candidateEmail: session.email,
+          candidateUserId: session.sub,
+        }
       : body;
 
   const result = createJobApplication(payload);
@@ -74,14 +128,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
+  await syncApplicationToPostgres(result.record);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
   return NextResponse.json({ application: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   let body: { id?: unknown; stage?: unknown };
   try {
@@ -114,6 +172,11 @@ export async function PATCH(request: NextRequest) {
   if (hasAllowedRole(session, ["staff", "admin"])) {
     const updated = updateApplicationStage(id, stage);
     if (updated) {
+      await syncApplicationToPostgres(updated);
+      await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+      await syncNotificationsToPostgres(getLatestNotifications(2));
+      await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+
       await dispatchTransactionalEmail({
         recipientEmail: updated.candidateEmail,
         eventType: "APPLICATION_STAGE_UPDATED",
@@ -135,7 +198,12 @@ export async function PATCH(request: NextRequest) {
   }
 
   if (session.role === "candidate") {
-    if (existing.candidateEmail.toLowerCase() !== session.email) {
+    if (
+      !doesCandidateOwnApplication(existing, {
+        userId: session.sub,
+        email: session.email,
+      })
+    ) {
       return NextResponse.json(
         { error: "You may only modify your own job applications." },
         { status: 403 },
@@ -148,6 +216,12 @@ export async function PATCH(request: NextRequest) {
       );
     }
     const updated = updateApplicationStage(id, "Withdrawn");
+    if (updated) {
+      await syncApplicationToPostgres(updated);
+      await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+      await syncNotificationsToPostgres(getLatestNotifications(2));
+      await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+    }
     return NextResponse.json({ application: updated });
   }
 

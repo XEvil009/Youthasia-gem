@@ -247,7 +247,14 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
   const [isHydrated, setIsHydrated] = useState(false);
 
   const refreshAuditLogs = useCallback(async () => {
-    if (!user || (user.role !== "staff" && user.role !== "admin")) return;
+    if (
+      !user ||
+      !user.emailVerified ||
+      user.accountStatus !== "active" ||
+      (user.role !== "staff" && user.role !== "admin")
+    ) {
+      return;
+    }
     try {
       const res = await authFetch("/api/audit");
       if (res.ok) {
@@ -262,7 +269,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
   }, [authFetch, user]);
 
   const refreshNotifications = useCallback(async () => {
-    if (!user) return;
+    if (!user || !user.emailVerified || user.accountStatus === "suspended") return;
     try {
       const res = await authFetch("/api/notifications");
       if (!res.ok) return;
@@ -293,7 +300,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
 
   const refreshAttendance = useCallback(
     async (periodLabel = "December 2026", payableDays = 26) => {
-      if (!user) return;
+      if (!user || !user.emailVerified || user.accountStatus === "suspended") return;
       try {
         const params = new URLSearchParams({
           periodLabel,
@@ -383,7 +390,12 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         // Retain public jobs & published articles snapshot
       }
 
-      if (!user) {
+      if (
+        !user ||
+        !user.emailVerified ||
+        user.accountStatus === "pending_verification" ||
+        user.accountStatus === "suspended"
+      ) {
         if (active) {
           setEnquiries([]);
           setApplications([]);

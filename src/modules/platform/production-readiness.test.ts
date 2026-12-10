@@ -107,6 +107,19 @@ describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliat
     );
     expect(pendingEmployerRead).toBeNull();
 
+    // Unverified / pending_verification candidate cannot access applicant docs
+    const unverifiedCandidateRead = getScopedDocumentById(
+      {
+        email: "arjun.m@example.org",
+        role: "candidate",
+        accountStatus: "pending_verification",
+        emailVerified: false,
+        organizationName: "",
+      },
+      "doc-seed-1",
+    );
+    expect(unverifiedCandidateRead).toBeNull();
+
     // Cross-user deletion is blocked
     const created = createDocumentRecord({
       bucket: "ycs-candidate-cvs",

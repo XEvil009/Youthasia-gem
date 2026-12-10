@@ -1,8 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncAttendanceToPostgres,
+  syncAuditLogsToPostgres,
+  syncLeaveRequestToPostgres,
+  syncNotificationsToPostgres,
+  syncOutboxEventsToPostgres,
+} from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
   createLeaveRequest,
+  getLatestAttendanceRecords,
+  getLatestAuditLogs,
+  getLatestNotifications,
+  getLatestOutboxEvents,
   listAssignments,
   listAttendanceRecords,
   listAttendanceSummaries,
@@ -35,13 +47,11 @@ const ALLOWED_LEAVE_STATUSES: readonly LeaveRequestStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json({ error: "Account suspended." }, { status: 403 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const periodLabel =
     request.nextUrl.searchParams.get("periodLabel")?.trim() || "December 2026";
@@ -84,7 +94,6 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  // Candidate / deployed worker self-service scope strictly matched to session email
   const emailLower = session.email.toLowerCase();
   const workerAssignments = listAssignments().filter(
     (asg) => asg.workerEmail?.toLowerCase() === emailLower,
@@ -105,13 +114,11 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json({ error: "Account suspended." }, { status: 403 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   let body: Record<string, unknown>;
   try {
@@ -140,7 +147,6 @@ export async function POST(request: NextRequest) {
 
     const isStaffOrAdmin = hasAllowedRole(session, ["staff", "admin"]);
     if (!isStaffOrAdmin) {
-      // Candidate self-service: strict ownership check prevents targeting another worker's assignment
       if (assignment.workerEmail?.toLowerCase() !== session.email.toLowerCase()) {
         return NextResponse.json(
           { error: "You can only submit leave requests for your own active assignment." },
@@ -164,10 +170,15 @@ export async function POST(request: NextRequest) {
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
+
+    await syncLeaveRequestToPostgres(result.record);
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+    await syncNotificationsToPostgres(getLatestNotifications(2));
+    await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+
     return NextResponse.json({ leaveRequest: result.record }, { status: 201 });
   }
 
-  // Recording attendance register entries is strictly staff/admin privileged
   if (!hasAllowedRole(session, ["staff", "admin"])) {
     return NextResponse.json(
       { error: "Only YCS staff or administrators may log verified attendance ledger entries." },
@@ -187,17 +198,19 @@ export async function POST(request: NextRequest) {
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
+
+  await syncAttendanceToPostgres(result.record);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
   return NextResponse.json({ attendanceRecord: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json({ error: "Account suspended." }, { status: 403 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   let body: { kind?: unknown; id?: unknown; status?: unknown };
   try {
@@ -239,6 +252,18 @@ export async function PATCH(request: NextRequest) {
     if (!updated) {
       return NextResponse.json({ error: "Leave request not found." }, { status: 404 });
     }
+
+    await syncLeaveRequestToPostgres(updated);
+    if (status === "Approved") {
+      const [latestAttendance] = getLatestAttendanceRecords(1);
+      if (latestAttendance) {
+        await syncAttendanceToPostgres(latestAttendance);
+      }
+    }
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+    await syncNotificationsToPostgres(getLatestNotifications(2));
+    await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+
     if (isStaffOrAdmin && (updated.status === "Approved" || updated.status === "Rejected")) {
       await dispatchTransactionalEmail({
         recipientEmail: updated.requesterEmail,
@@ -277,5 +302,9 @@ export async function PATCH(request: NextRequest) {
   if (!updated) {
     return NextResponse.json({ error: "Attendance record not found." }, { status: 404 });
   }
+
+  await syncAttendanceToPostgres(updated);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
   return NextResponse.json({ attendanceRecord: updated });
 }

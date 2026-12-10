@@ -1,7 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  resolveRequestSession,
+} from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncAuditLogsToPostgres,
+  syncBlogArticleToPostgres,
+} from "@/lib/database/ycs-repository";
 import {
   createBlogArticle,
+  getLatestAuditLogs,
   listBlogArticles,
   updateBlogArticleStatus,
 } from "@/modules/platform/store";
@@ -15,9 +25,14 @@ const ALLOWED_BLOG_STATUSES: readonly BlogArticleStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
+  await hydrateStoreFromPostgres();
+
   const session = await resolveRequestSession(request);
   const canViewAll =
-    session !== null && hasAllowedRole(session, ["staff", "admin"]);
+    session !== null &&
+    session.emailVerified &&
+    session.accountStatus === "active" &&
+    hasAllowedRole(session, ["staff", "admin"]);
 
   return NextResponse.json({
     articles: listBlogArticles({ includeUnpublished: canViewAll }),
@@ -25,16 +40,14 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may author articles." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage: "Only YCS staff or administrators may author articles.",
+  });
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   let body: Record<string, unknown>;
   try {
@@ -54,20 +67,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
+  await syncBlogArticleToPostgres(result.record);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
   return NextResponse.json({ article: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may update article status." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage: "Only YCS staff or administrators may update article status.",
+  });
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   let body: { id?: unknown; status?: unknown };
   try {
@@ -95,6 +109,9 @@ export async function PATCH(request: NextRequest) {
   if (!updated) {
     return NextResponse.json({ error: "Article not found." }, { status: 404 });
   }
+
+  await syncBlogArticleToPostgres(updated);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   return NextResponse.json({ article: updated });
 }

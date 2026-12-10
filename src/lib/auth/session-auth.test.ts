@@ -9,32 +9,48 @@ import {
   acceptStaffInvitation,
   bootstrapFirstAdmin,
   createStaffInvitation,
+  getAuthSystemStatus,
   hashPassword,
   loginWithCredentials,
   registerPublicAccount,
+  resendVerificationCode,
   signSessionToken,
   updateRegisteredAccountStatus,
   verifyPassword,
   verifySessionToken,
+  verifyUserEmailCode,
 } from "./session-auth";
 import { GET as getAudit } from "@/app/api/audit/route";
+import { GET as getAttendance } from "@/app/api/attendance/route";
+import { POST as postBootstrapAdmin } from "@/app/api/auth/bootstrap-admin/route";
+import { POST as postInvite } from "@/app/api/auth/invitations/route";
+import { POST as postLogin } from "@/app/api/auth/login/route";
+import { POST as postRegister } from "@/app/api/auth/register/route";
+import { POST as postVerifySession } from "@/app/api/auth/session/route";
+import { GET as getDocuments } from "@/app/api/documents/route";
+import { GET as getInterviews } from "@/app/api/interviews/route";
 import { GET as getInvoices } from "@/app/api/invoices/route";
+import { GET as getJobs, POST as postJobs } from "@/app/api/jobs/route";
+import { GET as getNotifications } from "@/app/api/notifications/route";
+import { GET as getSearch } from "@/app/api/search/route";
 import {
   GET as getApplications,
   PATCH as patchApplications,
   POST as postApplications,
 } from "@/app/api/applications/route";
-import { GET as getJobs, POST as postJobs } from "@/app/api/jobs/route";
-import { POST as postInvite } from "@/app/api/auth/invitations/route";
 
 function resetAuthGlobals() {
   const g = globalThis as typeof globalThis & {
     __ycsAuthUsers?: unknown[];
     __ycsStaffInvites?: unknown[];
+    __ycsAuthRateLimits?: Map<string, unknown>;
   };
   g.__ycsAuthUsers = [];
   g.__ycsStaffInvites = [];
+  g.__ycsAuthRateLimits = new Map();
   delete process.env.YCS_ADMIN_PASSCODE;
+  delete process.env.YCS_ADMIN_BOOTSTRAP_TOKEN;
+  delete process.env.YCS_ADMIN_EMAIL;
 }
 
 describe("session-auth & API security enforcement", () => {
@@ -50,8 +66,8 @@ describe("session-auth & API security enforcement", () => {
     expect(verifyPassword("StrongPass#2026", "malformed")).toBe(false);
   });
 
-  it("signs session tokens and rejects tampered payloads or signatures", () => {
-    const reg = registerPublicAccount({
+  it("signs session tokens and rejects tampered payloads or signatures", async () => {
+    const reg = await registerPublicAccount({
       email: "ananya@example.org",
       fullName: "Ananya Sen",
       password: "Password#2026",
@@ -63,14 +79,15 @@ describe("session-auth & API security enforcement", () => {
     const verified = verifySessionToken(reg.token);
     expect(verified?.email).toBe("ananya@example.org");
     expect(verified?.role).toBe("candidate");
+    expect(verified?.emailVerified).toBe(false);
 
     const parts = reg.token.split(".");
     const tampered = `${parts[0]}x.${parts[1]}`;
     expect(verifySessionToken(tampered)).toBeNull();
   });
 
-  it("blocks public registration for staff or admin and creates pending_review employers", () => {
-    const staffAttempt = registerPublicAccount({
+  it("blocks public registration for staff or admin and creates unverified pending accounts", async () => {
+    const staffAttempt = await registerPublicAccount({
       email: "attacker@example.org",
       fullName: "Bad Actor",
       password: "Password#2026",
@@ -79,7 +96,7 @@ describe("session-auth & API security enforcement", () => {
     expect(staffAttempt.ok).toBe(false);
     if (!staffAttempt.ok) expect(staffAttempt.status).toBe(403);
 
-    const adminAttempt = registerPublicAccount({
+    const adminAttempt = await registerPublicAccount({
       email: "attacker2@example.org",
       fullName: "Bad Actor",
       password: "Password#2026",
@@ -88,7 +105,19 @@ describe("session-auth & API security enforcement", () => {
     expect(adminAttempt.ok).toBe(false);
     if (!adminAttempt.ok) expect(adminAttempt.status).toBe(403);
 
-    const empReg = registerPublicAccount({
+    const candReg = await registerPublicAccount({
+      email: "cand-pending@example.org",
+      fullName: "Pending Candidate",
+      password: "Password#2026",
+      accountType: "candidate",
+    });
+    expect(candReg.ok).toBe(true);
+    if (candReg.ok) {
+      expect(candReg.user.accountStatus).toBe("pending_verification");
+      expect(candReg.user.emailVerified).toBe(false);
+    }
+
+    const empReg = await registerPublicAccount({
       email: "hr@calcuttaops.in",
       fullName: "Rohan Dutta",
       password: "Password#2026",
@@ -99,45 +128,235 @@ describe("session-auth & API security enforcement", () => {
     if (empReg.ok) {
       expect(empReg.user.role).toBe("employer");
       expect(empReg.user.accountStatus).toBe("pending_review");
+      expect(empReg.user.emailVerified).toBe(false);
     }
   });
 
-  it("locks first-run admin setup after one claim and honors YCS_ADMIN_PASSCODE override", () => {
-    const first = bootstrapFirstAdmin({
+  it("Issue #1: blocks unauthenticated admin bootstrap unless server token matches and locks after first claim", async () => {
+    // 1. No YCS_ADMIN_BOOTSTRAP_TOKEN configured -> fail closed 403
+    const statusNoEnv = await getAuthSystemStatus();
+    expect(statusNoEnv.requiresAdminBootstrap).toBe(false);
+
+    const strangerAttempt = await postBootstrapAdmin(
+      new NextRequest("http://localhost:3000/api/auth/bootstrap-admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "stranger@evil.example.org",
+          fullName: "Stranger",
+          password: "StrangerPassword#2026",
+        }),
+      }),
+    );
+    expect(strangerAttempt.status).toBe(403);
+
+    // 2. Configure bootstrap token -> wrong token still fails closed 403
+    process.env.YCS_ADMIN_BOOTSTRAP_TOKEN = "BootstrapSecret#2026";
+    const statusConfigured = await getAuthSystemStatus();
+    expect(statusConfigured.requiresAdminBootstrap).toBe(true);
+
+    const wrongToken = await bootstrapFirstAdmin({
+      email: "stranger@evil.example.org",
+      fullName: "Stranger",
+      password: "StrangerPassword#2026",
+      bootstrapToken: "wrong-token",
+    });
+    expect(wrongToken.ok).toBe(false);
+    if (!wrongToken.ok) expect(wrongToken.status).toBe(403);
+
+    // 3. Valid token claims first admin once, then locks out forever
+    const first = await bootstrapFirstAdmin({
       email: "founder@ycs.example.org",
       fullName: "YCS Founder",
       password: "FounderPass#2026",
+      bootstrapToken: "BootstrapSecret#2026",
     });
     expect(first.ok).toBe(true);
 
-    const second = bootstrapFirstAdmin({
+    const second = await bootstrapFirstAdmin({
       email: "second@ycs.example.org",
       fullName: "Attacker",
       password: "AttackerPass#2026",
+      bootstrapToken: "BootstrapSecret#2026",
     });
     expect(second.ok).toBe(false);
     if (!second.ok) expect(second.status).toBe(403);
-
-    process.env.YCS_ADMIN_PASSCODE = "EnvAdminSecret#99";
-    const envLogin = loginWithCredentials({
-      email: "ops-admin@ycs.example.org",
-      password: "EnvAdminSecret#99",
-    });
-    expect(envLogin.ok).toBe(true);
-    if (envLogin.ok) {
-      expect(envLogin.user.role).toBe("admin");
-    }
   });
 
-  it("enforces single-use staff invitations and prevents reuse", () => {
-    const inviteRes = createStaffInvitation({
+  it("Issue #2 & #3: never leaks OTP preview, gates unverified candidates, and blocks IDOR/guest email takeover", async () => {
+    // Register candidate via HTTP endpoint
+    const regHttp = await postRegister(
+      new NextRequest("http://localhost:3000/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "victim@example.org",
+          fullName: "Victim Applicant",
+          password: "Password#2026",
+          accountType: "candidate",
+        }),
+      }),
+    );
+    expect(regHttp.status).toBe(201);
+    const regJson = (await regHttp.json()) as Record<string, unknown> & {
+      user: { id: string; accountStatus: string; emailVerified: boolean };
+      token: string;
+    };
+    expect("verificationCodePreview" in regJson).toBe(false);
+    expect(regJson.verificationRequired).toBe(true);
+    expect(regJson.user.accountStatus).toBe("pending_verification");
+    expect(regJson.user.emailVerified).toBe(false);
+
+    // Unverified candidate token gets 403 on all private endpoints
+    const authHeaders = { Authorization: `Bearer ${regJson.token}` };
+    expect(
+      (await getApplications(new NextRequest("http://localhost:3000/api/applications", { headers: authHeaders }))).status,
+    ).toBe(403);
+    expect(
+      (await getInterviews(new NextRequest("http://localhost:3000/api/interviews", { headers: authHeaders }))).status,
+    ).toBe(403);
+    expect(
+      (await getDocuments(new NextRequest("http://localhost:3000/api/documents", { headers: authHeaders }))).status,
+    ).toBe(403);
+    expect(
+      (await getNotifications(new NextRequest("http://localhost:3000/api/notifications", { headers: authHeaders }))).status,
+    ).toBe(403);
+    expect(
+      (await getSearch(new NextRequest("http://localhost:3000/api/search?q=Kolkata", { headers: authHeaders }))).status,
+    ).toBe(403);
+    expect(
+      (await getAttendance(new NextRequest("http://localhost:3000/api/attendance", { headers: authHeaders }))).status,
+    ).toBe(403);
+
+    // Anonymous guest POST /api/applications targeting a registered email is rejected 409
+    const spoofRes = await postApplications(
+      new NextRequest("http://localhost:3000/api/applications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobId: "job-001",
+          candidateName: "Spoofed",
+          candidateEmail: "victim@example.org",
+          candidatePhone: "+91 98300 11223",
+          currentLocation: "Kolkata",
+          cvSummary: "Attempted guest application binding to another user email.",
+          consentAccepted: true,
+        }),
+      }),
+    );
+    expect(spoofRes.status).toBe(409);
+
+    // Wrong OTP attempts rate limit after 5 tries
+    for (let i = 0; i < 4; i += 1) {
+      const badOtp = await postVerifySession(
+        new NextRequest("http://localhost:3000/api/auth/session", {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ code: "000000" }),
+        }),
+      );
+      expect(badOtp.status).toBe(400);
+    }
+    const lockedOtp = await postVerifySession(
+      new NextRequest("http://localhost:3000/api/auth/session", {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "000000" }),
+      }),
+    );
+    expect(lockedOtp.status).toBe(429);
+    expect(lockedOtp.headers.get("retry-after")).toBeTruthy();
+
+    // Fresh user verifies with legitimate OTP delivered by server resend helper
+    const cleanReg = await registerPublicAccount({
+      email: "verified-cand@example.org",
+      fullName: "Verified Candidate",
+      password: "Password#2026",
+      accountType: "candidate",
+    });
+    expect(cleanReg.ok).toBe(true);
+    if (!cleanReg.ok) return;
+
+    const resend = await resendVerificationCode(cleanReg.user.id, "test-ip");
+    expect(resend.ok).toBe(true);
+    if (!resend.ok) return;
+
+    const verified = await verifyUserEmailCode(
+      cleanReg.user.id,
+      resend.otpForMailerOnly,
+      "test-ip",
+    );
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) return;
+    expect(verified.user.emailVerified).toBe(true);
+    expect(verified.user.accountStatus).toBe("active");
+
+    const okApps = await getApplications(
+      new NextRequest("http://localhost:3000/api/applications", {
+        headers: { Authorization: `Bearer ${verified.token}` },
+      }),
+    );
+    expect(okApps.status).toBe(200);
+  });
+
+  it("Issue #4: rate limits failed logins and binds YCS_ADMIN_PASSCODE strictly to YCS_ADMIN_EMAIL", async () => {
+    process.env.YCS_ADMIN_EMAIL = "ops-admin@ycs.example.org";
+    process.env.YCS_ADMIN_PASSCODE = "EnvAdminSecret#99";
+
+    // Stranger email + valid YCS_ADMIN_PASSCODE MUST be rejected (no wildcard email!)
+    const strangerAdminAttempt = await loginWithCredentials({
+      email: "stranger@gmail.com",
+      password: "EnvAdminSecret#99",
+      clientIpKey: "attacker-ip",
+    });
+    expect(strangerAdminAttempt.ok).toBe(false);
+    if (!strangerAdminAttempt.ok) expect(strangerAdminAttempt.status).toBe(401);
+
+    // Configured admin email + YCS_ADMIN_PASSCODE succeeds
+    const validAdmin = await loginWithCredentials({
+      email: "ops-admin@ycs.example.org",
+      password: "EnvAdminSecret#99",
+      clientIpKey: "admin-ip",
+    });
+    expect(validAdmin.ok).toBe(true);
+    if (validAdmin.ok) expect(validAdmin.user.role).toBe("admin");
+
+    // 15 wrong passwords in a row trigger HTTP 429 rate limit + Retry-After
+    const statuses: number[] = [];
+    let sawRetryAfter = false;
+    for (let i = 0; i < 15; i += 1) {
+      const res = await postLogin(
+        new NextRequest("http://localhost:3000/api/auth/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": "203.0.113.55",
+          },
+          body: JSON.stringify({
+            email: "ops-admin@ycs.example.org",
+            password: `WrongPass#${i}`,
+          }),
+        }),
+      );
+      statuses.push(res.status);
+      if (res.status === 429 && res.headers.get("retry-after")) {
+        sawRetryAfter = true;
+      }
+    }
+    expect(statuses.slice(0, 4).every((s) => s === 401)).toBe(true);
+    expect(statuses.slice(4).every((s) => s === 429)).toBe(true);
+    expect(sawRetryAfter).toBe(true);
+  });
+
+  it("enforces single-use staff invitations and prevents reuse", async () => {
+    const inviteRes = await createStaffInvitation({
       email: "recruiter@ycs.example.org",
       invitedByEmail: "admin@ycs.example.org",
     });
     expect(inviteRes.ok).toBe(true);
     if (!inviteRes.ok) return;
 
-    const accepted = acceptStaffInvitation({
+    const accepted = await acceptStaffInvitation({
       token: inviteRes.inviteToken,
       fullName: "Meera Nair",
       password: "StaffPass#2026",
@@ -145,9 +364,10 @@ describe("session-auth & API security enforcement", () => {
     expect(accepted.ok).toBe(true);
     if (accepted.ok) {
       expect(accepted.user.role).toBe("staff");
+      expect(accepted.user.emailVerified).toBe(true);
     }
 
-    const replay = acceptStaffInvitation({
+    const replay = await acceptStaffInvitation({
       token: inviteRes.inviteToken,
       fullName: "Replay User",
       password: "StaffPass#2026",
@@ -157,7 +377,7 @@ describe("session-auth & API security enforcement", () => {
   });
 
   it("rejects suspended accounts cleanly on existing tokens", async () => {
-    const reg = registerPublicAccount({
+    const reg = await registerPublicAccount({
       email: "suspended@example.org",
       fullName: "Suspended User",
       password: "Password#2026",
@@ -166,7 +386,8 @@ describe("session-auth & API security enforcement", () => {
     expect(reg.ok).toBe(true);
     if (!reg.ok) return;
 
-    updateRegisteredAccountStatus(reg.user.id, "suspended");
+    await verifyUserEmailCode(reg.user.id, reg.otpForMailerOnly);
+    await updateRegisteredAccountStatus(reg.user.id, "suspended");
 
     const req = new NextRequest("http://localhost:3000/api/applications", {
       headers: { Authorization: `Bearer ${reg.token}` },
@@ -175,8 +396,7 @@ describe("session-auth & API security enforcement", () => {
     expect(res.status).toBe(401);
   });
 
-  it("fails closed on unauthenticated protected endpoints and enforces ownership/role rules", async () => {
-    // 1. Unauthenticated access must fail closed with 401
+  it("fails closed on unauthenticated protected endpoints and enforces verified ownership/role rules", async () => {
     expect(
       (await getAudit(new NextRequest("http://localhost:3000/api/audit"))).status,
     ).toBe(401);
@@ -188,19 +408,23 @@ describe("session-auth & API security enforcement", () => {
         .status,
     ).toBe(401);
 
-    // 2. Register two independent candidates
-    const candA = registerPublicAccount({
+    const candAReg = await registerPublicAccount({
       email: "cand-a@example.org",
       fullName: "Candidate A",
       password: "PasswordA#2026",
       accountType: "candidate",
     });
-    const candB = registerPublicAccount({
+    const candBReg = await registerPublicAccount({
       email: "cand-b@example.org",
       fullName: "Candidate B",
       password: "PasswordB#2026",
       accountType: "candidate",
     });
+    expect(candAReg.ok && candBReg.ok).toBe(true);
+    if (!candAReg.ok || !candBReg.ok) return;
+
+    const candA = await verifyUserEmailCode(candAReg.user.id, candAReg.otpForMailerOnly);
+    const candB = await verifyUserEmailCode(candBReg.user.id, candBReg.otpForMailerOnly);
     expect(candA.ok && candB.ok).toBe(true);
     if (!candA.ok || !candB.ok) return;
 
@@ -238,7 +462,7 @@ describe("session-auth & API security enforcement", () => {
       ).status,
     ).toBe(403);
 
-    // Candidate A submits an application to job-001
+    // Verified Candidate A submits an application bound to candidateUserId
     const applyRes = await postApplications(
       new NextRequest("http://localhost:3000/api/applications", {
         method: "POST",
@@ -259,10 +483,11 @@ describe("session-auth & API security enforcement", () => {
     );
     expect(applyRes.status).toBe(201);
     const { application } = (await applyRes.json()) as {
-      application: { id: string; stage: string };
+      application: { id: string; candidateUserId?: string };
     };
+    expect(application.candidateUserId).toBe(candA.user.id);
 
-    // Candidate B cannot see Candidate A's application
+    // Candidate B cannot see or withdraw Candidate A's application
     const bListRes = await getApplications(
       new NextRequest("http://localhost:3000/api/applications", {
         headers: { Authorization: `Bearer ${candB.token}` },
@@ -271,7 +496,6 @@ describe("session-auth & API security enforcement", () => {
     const bData = (await bListRes.json()) as { applications: { id: string }[] };
     expect(bData.applications.some((a) => a.id === application.id)).toBe(false);
 
-    // Candidate B cannot withdraw Candidate A's application
     const bPatchRes = await patchApplications(
       new NextRequest("http://localhost:3000/api/applications", {
         method: "PATCH",
@@ -310,11 +534,13 @@ describe("session-auth & API security enforcement", () => {
     );
     expect(aWithdrawRes.status).toBe(200);
 
-    // Admin can create a Pending Review job, while public GET /api/jobs hides non-Published jobs
-    const admin = bootstrapFirstAdmin({
+    // Admin with bootstrap token creates Pending Review job hidden from public GET /api/jobs
+    process.env.YCS_ADMIN_BOOTSTRAP_TOKEN = "BootstrapJobSecret#2026";
+    const admin = await bootstrapFirstAdmin({
       email: "admin@ycs.example.org",
       fullName: "Admin",
       password: "AdminPassword#2026",
+      bootstrapToken: "BootstrapJobSecret#2026",
     });
     expect(admin.ok).toBe(true);
     if (!admin.ok) return;

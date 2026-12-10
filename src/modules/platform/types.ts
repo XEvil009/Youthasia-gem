@@ -135,6 +135,7 @@ export interface JobApplicationRecord {
   employerDisplay: string;
   candidateName: string;
   candidateEmail: string;
+  candidateUserId?: string;
   candidatePhone: string;
   currentLocation: string;
   experienceYears: string;
@@ -415,9 +416,11 @@ export type PortalSearchDomain =
   | "enquiries";
 
 export interface SearchSessionScope {
+  userId?: string;
   email: string;
   role: "candidate" | "employer" | "staff" | "admin";
-  accountStatus: "active" | "pending_review" | "suspended";
+  accountStatus: "active" | "pending_verification" | "pending_review" | "suspended";
+  emailVerified?: boolean;
   organizationName: string;
 }
 

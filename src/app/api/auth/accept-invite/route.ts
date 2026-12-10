@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { acceptStaffInvitation } from "@/lib/auth/session-auth";
-import { recordAuditEvent } from "@/modules/platform/store";
+import { acceptStaffInvitation, extractClientIpKey } from "@/lib/auth/session-auth";
+import { syncAuditLogsToPostgres } from "@/lib/database/ycs-repository";
+import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
 
 export async function POST(request: NextRequest) {
   let body: { token?: unknown; fullName?: unknown; password?: unknown };
@@ -14,9 +15,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const result = acceptStaffInvitation(body);
+  const result = await acceptStaffInvitation({
+    ...body,
+    clientIpKey: extractClientIpKey(request),
+  });
   if (!result.ok) {
-    return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json(
+      { error: result.error },
+      {
+        status: result.status,
+        headers: result.retryAfterSeconds
+          ? { "Retry-After": String(result.retryAfterSeconds) }
+          : undefined,
+      },
+    );
   }
 
   recordAuditEvent(
@@ -25,6 +37,7 @@ export async function POST(request: NextRequest) {
     result.user.id,
     `Staff coordinator onboarding completed for ${result.user.email}.`,
   );
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   return NextResponse.json(
     {

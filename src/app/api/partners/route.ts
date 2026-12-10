@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncAuditLogsToPostgres,
+  syncPartnerToPostgres,
+} from "@/lib/database/ycs-repository";
 import {
   createPartnerReferral,
+  getLatestAuditLogs,
   listPartners,
   updatePartnerStatus,
 } from "@/modules/platform/store";
@@ -14,30 +20,26 @@ const ALLOWED_STATUSES: readonly PartnerStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Staff or administrator access required for partner referral governance." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage:
+      "Staff or administrator access required for partner referral governance.",
+  });
+  if (!auth.ok) return auth.response;
+
   return NextResponse.json({ partners: listPartners() });
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may log partner referrals." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage: "Only YCS staff or administrators may log partner referrals.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: Record<string, unknown>;
   try {
@@ -51,20 +53,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
+  await syncPartnerToPostgres(result.record);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
   return NextResponse.json({ partner: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may update partner status." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage: "Only YCS staff or administrators may update partner status.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: { id?: unknown; status?: unknown };
   try {
@@ -87,6 +89,9 @@ export async function PATCH(request: NextRequest) {
   if (!updated) {
     return NextResponse.json({ error: "Partner record not found." }, { status: 404 });
   }
+
+  await syncPartnerToPostgres(updated);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   return NextResponse.json({ partner: updated });
 }

@@ -1,13 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
-import { syncPaymentEventToPostgres } from "@/lib/database/ycs-repository";
+import {
+  hydrateStoreFromPostgres,
+  syncAuditLogsToPostgres,
+  syncNotificationsToPostgres,
+  syncOutboxEventsToPostgres,
+  syncPaymentEventToPostgres,
+} from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import { verifyRazorpayWebhookSignature } from "@/lib/payments/razorpay";
 import {
+  getLatestAuditLogs,
+  getLatestNotifications,
+  getLatestOutboxEvents,
   listEmployerRequirements,
   reconcileRazorpayWebhook,
 } from "@/modules/platform/store";
 
 export async function POST(request: NextRequest) {
+  await hydrateStoreFromPostgres();
+
   let rawBody = "";
   try {
     rawBody = await request.text();
@@ -83,6 +94,9 @@ export async function POST(request: NextRequest) {
 
   if (result.paymentOrder && result.invoice) {
     await syncPaymentEventToPostgres(result.paymentOrder, result.invoice);
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+    await syncNotificationsToPostgres(getLatestNotifications(4));
+    await syncOutboxEventsToPostgres(getLatestOutboxEvents(4));
 
     if (!result.idempotentDuplicate && result.invoice.status === "Paid") {
       const orgContact = listEmployerRequirements().find(

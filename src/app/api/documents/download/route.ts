@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hydrateStoreFromPostgres } from "@/lib/database/ycs-repository";
 import { verifySignedDownloadToken } from "@/lib/storage/private-documents";
 import { getStoredDocumentPayload } from "@/modules/platform/store";
 
 export async function GET(request: NextRequest) {
+  await hydrateStoreFromPostgres();
+
   const token = request.nextUrl.searchParams.get("token")?.trim() ?? "";
   const verified = token ? verifySignedDownloadToken(token) : null;
   if (!verified) {

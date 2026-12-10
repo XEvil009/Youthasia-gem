@@ -1,50 +1,48 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   createStaffInvitation,
-  hasAllowedRole,
   listRegisteredAccounts,
   listStaffInvitations,
-  resolveRequestSession,
+  requireVerifiedSession,
   updateRegisteredAccountStatus,
   type AccountVerificationState,
 } from "@/lib/auth/session-auth";
-import { recordAuditEvent } from "@/modules/platform/store";
+import { syncAuditLogsToPostgres } from "@/lib/database/ycs-repository";
+import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
 
 const ALLOWED_ACCOUNT_STATES: readonly AccountVerificationState[] = [
   "active",
+  "pending_verification",
   "pending_review",
   "suspended",
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["admin"])) {
-    return NextResponse.json(
-      { error: "Administrator access required for staff invitations and account governance." },
-      { status: 403 },
-    );
-  }
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["admin"],
+    roleErrorMessage:
+      "Administrator access required for staff invitations and account governance.",
+  });
+  if (!auth.ok) return auth.response;
+
+  const [invites, accounts] = await Promise.all([
+    listStaffInvitations(),
+    listRegisteredAccounts(),
+  ]);
 
   return NextResponse.json({
-    invites: listStaffInvitations(),
-    accounts: listRegisteredAccounts(),
+    invites,
+    accounts,
   });
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["admin"])) {
-    return NextResponse.json(
-      { error: "Only administrators may issue internal staff invitations." },
-      { status: 403 },
-    );
-  }
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["admin"],
+    roleErrorMessage: "Only administrators may issue internal staff invitations.",
+  });
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
 
   let body: { email?: unknown };
   try {
@@ -53,7 +51,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const result = createStaffInvitation({
+  const result = await createStaffInvitation({
     email: body.email,
     invitedByEmail: session.email,
   });
@@ -67,6 +65,7 @@ export async function POST(request: NextRequest) {
     result.invite.id,
     `Issued single-use staff invitation for ${result.invite.email}.`,
   );
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   return NextResponse.json(
     {
@@ -79,16 +78,13 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["admin"])) {
-    return NextResponse.json(
-      { error: "Only administrators may update account verification state." },
-      { status: 403 },
-    );
-  }
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["admin"],
+    roleErrorMessage:
+      "Only administrators may update account verification state.",
+  });
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
 
   let body: { userId?: unknown; accountStatus?: unknown };
   try {
@@ -117,7 +113,7 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  const updated = updateRegisteredAccountStatus(userId, accountStatus);
+  const updated = await updateRegisteredAccountStatus(userId, accountStatus);
   if (!updated) {
     return NextResponse.json({ error: "Registered account not found." }, { status: 404 });
   }
@@ -128,6 +124,7 @@ export async function PATCH(request: NextRequest) {
     updated.id,
     `Updated account ${updated.email} (${updated.role}) to ${updated.accountStatus}.`,
   );
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   return NextResponse.json({ account: updated });
 }

@@ -22,7 +22,7 @@ export interface AuthSystemStatus {
 }
 
 export type AuthActionResult =
-  | { ok: true; user: PublicAuthUser; verificationCodePreview?: string }
+  | { ok: true; user: PublicAuthUser }
   | { ok: false; error: string };
 
 interface AuthContextValue {
@@ -30,7 +30,6 @@ interface AuthContextValue {
   user: PublicAuthUser | null;
   systemStatus: AuthSystemStatus | null;
   isLoading: boolean;
-  verificationCodePreview: string | null;
   login: (email: string, password: string) => Promise<AuthActionResult>;
   register: (input: {
     email: string;
@@ -43,6 +42,7 @@ interface AuthContextValue {
     email: string;
     fullName: string;
     password: string;
+    bootstrapToken: string;
   }) => Promise<AuthActionResult>;
   acceptInvite: (input: {
     token: string;
@@ -50,6 +50,11 @@ interface AuthContextValue {
     password: string;
   }) => Promise<AuthActionResult>;
   verifyEmail: (code: string) => Promise<AuthActionResult>;
+  resendVerification: () => Promise<{
+    ok: boolean;
+    error?: string;
+    message?: string;
+  }>;
   logout: () => void;
   refreshSession: () => Promise<void>;
   authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -65,9 +70,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<PublicAuthUser | null>(null);
   const [systemStatus, setSystemStatus] = useState<AuthSystemStatus | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [verificationCodePreview, setVerificationCodePreview] = useState<string | null>(
-    null,
-  );
 
   const authFetch = useCallback(
     (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -166,7 +168,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setToken(data.token);
         setUser(data.user);
-        setVerificationCodePreview(null);
         return { ok: true, user: data.user };
       } catch {
         return { ok: false, error: "Network error during sign-in." };
@@ -192,7 +193,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const data = (await res.json()) as {
           user?: PublicAuthUser;
           token?: string;
-          verificationCodePreview?: string;
           error?: string;
         };
         if (!res.ok || !data.user || !data.token) {
@@ -200,11 +200,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setToken(data.token);
         setUser(data.user);
-        setVerificationCodePreview(data.verificationCodePreview ?? null);
         return {
           ok: true,
           user: data.user,
-          verificationCodePreview: data.verificationCodePreview,
         };
       } catch {
         return { ok: false, error: "Network error during registration." };
@@ -218,6 +216,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       email: string;
       fullName: string;
       password: string;
+      bootstrapToken: string;
     }): Promise<AuthActionResult> => {
       try {
         const res = await fetch("/api/auth/bootstrap-admin", {
@@ -238,7 +237,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setToken(data.token);
         setUser(data.user);
-        setVerificationCodePreview(null);
         setSystemStatus((prev) =>
           prev
             ? { ...prev, adminClaimed: true, requiresAdminBootstrap: false }
@@ -280,7 +278,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setToken(data.token);
         setUser(data.user);
-        setVerificationCodePreview(null);
         return { ok: true, user: data.user };
       } catch {
         return { ok: false, error: "Network error redeeming invitation." };
@@ -310,7 +307,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setToken(data.token);
         setUser(data.user);
-        setVerificationCodePreview(null);
         return { ok: true, user: data.user };
       } catch {
         return { ok: false, error: "Network error verifying email." };
@@ -319,10 +315,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [authFetch],
   );
 
+  const resendVerification = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/auth/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resend" }),
+      });
+      const data = (await res.json()) as {
+        sent?: boolean;
+        email?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.sent) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to resend verification email.",
+        };
+      }
+      return {
+        ok: true,
+        message: `A fresh 6-digit verification code was sent to ${data.email ?? "your email"}.`,
+      };
+    } catch {
+      return { ok: false, error: "Network error sending verification email." };
+    }
+  }, [authFetch]);
+
   const logout = useCallback(() => {
     setToken(null);
     setUser(null);
-    setVerificationCodePreview(null);
   }, []);
 
   return (
@@ -332,12 +354,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         systemStatus,
         isLoading,
-        verificationCodePreview,
         login,
         register,
         bootstrapAdmin,
         acceptInvite,
         verifyEmail,
+        resendVerification,
         logout,
         refreshSession,
         authFetch,

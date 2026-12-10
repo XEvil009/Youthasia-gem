@@ -1,8 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncApplicationToPostgres,
+  syncAuditLogsToPostgres,
+  syncInterviewToPostgres,
+  syncNotificationsToPostgres,
+  syncOutboxEventsToPostgres,
+} from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
   createInterview,
+  doesCandidateOwnApplication,
+  getApplicationById,
+  getLatestAuditLogs,
+  getLatestNotifications,
+  getLatestOutboxEvents,
   listApplications,
   listInterviews,
   updateInterview,
@@ -17,10 +30,11 @@ const ALLOWED_STATUSES: readonly InterviewStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const allInterviews = listInterviews();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -30,7 +44,9 @@ export async function GET(request: NextRequest) {
   if (session.role === "candidate") {
     const ownedAppIds = new Set(
       listApplications()
-        .filter((app) => app.candidateEmail.toLowerCase() === session.email)
+        .filter((app) =>
+          doesCandidateOwnApplication(app, { userId: session.sub, email: session.email }),
+        )
         .map((app) => app.id),
     );
     return NextResponse.json({
@@ -54,16 +70,13 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may schedule interviews." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage: "Only YCS staff or administrators may schedule interviews.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: Record<string, unknown>;
   try {
@@ -77,9 +90,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  const linkedApp = listApplications().find(
-    (app) => app.id === result.record.applicationId,
-  );
+  await syncInterviewToPostgres(result.record);
+  const linkedApp = getApplicationById(result.record.applicationId);
+  if (linkedApp) {
+    await syncApplicationToPostgres(linkedApp);
+  }
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  await syncNotificationsToPostgres(getLatestNotifications(2));
+  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+
   if (linkedApp?.candidateEmail) {
     await dispatchTransactionalEmail({
       recipientEmail: linkedApp.candidateEmail,
@@ -104,16 +123,14 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (!hasAllowedRole(session, ["staff", "admin"])) {
-    return NextResponse.json(
-      { error: "Only YCS staff or administrators may update interview status." },
-      { status: 403 },
-    );
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request, {
+    allowedRoles: ["staff", "admin"],
+    roleErrorMessage:
+      "Only YCS staff or administrators may update interview status.",
+  });
+  if (!auth.ok) return auth.response;
 
   let body: { id?: unknown; status?: unknown; outcomeNotes?: unknown };
   try {
@@ -143,6 +160,9 @@ export async function PATCH(request: NextRequest) {
   if (!updated) {
     return NextResponse.json({ error: "Interview not found." }, { status: 404 });
   }
+
+  await syncInterviewToPostgres(updated);
+  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
   return NextResponse.json({ interview: updated });
 }

@@ -1,15 +1,31 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("YCS Candidate & Private Storage End-to-End Workflows", () => {
-  test("candidate registers, verifies email, uploads private CV, and generates 5m signed download URL", async ({
+test.describe("YCS Auth Hardening & Portal Security Gates", () => {
+  test("blocks unauthenticated admin bootstrap, hides OTP from register UI/JSON, gates unverified candidates, and rate-limits bad logins", async ({
     page,
     request,
   }) => {
     const uniqueEmail = `e2e.cand.${Date.now()}@example.org`;
 
+    // 1. Fail-closed admin bootstrap without valid YCS_ADMIN_BOOTSTRAP_TOKEN
+    const bootstrapRes = await request.post("/api/auth/bootstrap-admin", {
+      data: {
+        email: "stranger@evil.example.org",
+        fullName: "Stranger Admin",
+        password: "Password#2026",
+      },
+    });
+    expect(bootstrapRes.status()).toBe(403);
+
+    // 2. Register via UI -> must NOT reveal verification code and must gate operational workspace
     await page.goto("/portal", { waitUntil: "domcontentloaded" });
 
-    // Switch to Create Account mode if Sign In is active
+    const registerResponsePromise = page.waitForResponse(
+      (res) =>
+        res.url().includes("/api/auth/register") &&
+        res.request().method() === "POST",
+    );
+
     const registerTab = page.getByRole("tab", { name: /create account/i });
     await registerTab.click();
 
@@ -19,34 +35,34 @@ test.describe("YCS Candidate & Private Storage End-to-End Workflows", () => {
 
     await page.getByRole("button", { name: /register candidate account/i }).click();
 
-    await expect(page.getByText(/verified private cv/i)).toBeVisible({
-      timeout: 15_000,
-    });
+    const regResponse = await registerResponsePromise;
+    expect(regResponse.status()).toBe(201);
+    const regJson = (await regResponse.json()) as Record<string, unknown>;
+    expect("verificationCodePreview" in regJson).toBe(false);
+    expect(regJson.verificationRequired).toBe(true);
 
-    // Verify private CV vault upload is visible inside Candidate Portal
-    const fileInput = page.locator('input[type="file"]').first();
-    await expect(fileInput).toBeVisible();
-    await fileInput.setInputFiles({
-      name: "e2e-verified-cv.pdf",
-      mimeType: "application/pdf",
-      buffer: Buffer.from("%PDF-1.4\n%E2E Resume\n%%EOF"),
-    });
+    // Unverified candidate sees Email Confirmation gate instead of private operational panels
+    await expect(
+      page.getByText(/email confirmation required/i),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(
+      page.getByRole("button", { name: /resend code/i }),
+    ).toBeVisible();
+    await expect(page.getByText(/verified private cv/i)).toHaveCount(0);
 
-    await page.getByRole("button", { name: /upload to private vault/i }).click();
-    await expect(page.getByText("e2e-verified-cv.pdf")).toBeVisible({
-      timeout: 10_000,
-    });
-
-    await page.getByRole("button", { name: /generate signed url/i }).first().click();
-    const downloadLink = page.getByRole("link", { name: /download \(5m url\)/i }).first();
-    await expect(downloadLink).toBeVisible({ timeout: 10_000 });
-
-    const href = await downloadLink.getAttribute("href");
-    expect(href).toBeTruthy();
-    if (href) {
-      const downloadRes = await request.get(href);
-      expect(downloadRes.status()).toBe(200);
-      expect(downloadRes.headers()["content-disposition"]).toContain("attachment");
+    // 3. Repeated invalid password attempts trigger HTTP 429 rate-limit lockout
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const loginRes = await request.post("/api/auth/login", {
+        headers: { "x-forwarded-for": `198.51.100.77` },
+        data: {
+          email: uniqueEmail,
+          password: `WrongPass#${i}`,
+        },
+      });
+      statuses.push(loginRes.status());
     }
+    expect(statuses[0]).toBe(401);
+    expect(statuses[statuses.length - 1]).toBe(429);
   });
 });

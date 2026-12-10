@@ -1,5 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  type SessionPayload,
+} from "@/lib/auth/session-auth";
+import {
+  hydrateStoreFromPostgres,
+  syncNotificationPrefsToPostgres,
+  syncNotificationsToPostgres,
+} from "@/lib/database/ycs-repository";
 import {
   getNotificationPreferences,
   listOutboxEvents,
@@ -10,28 +19,23 @@ import {
 } from "@/modules/platform/store";
 import type { SearchSessionScope } from "@/modules/platform/types";
 
-function toSessionScope(session: {
-  email: string;
-  role: "candidate" | "employer" | "staff" | "admin";
-  accountStatus: "active" | "pending_review" | "suspended";
-  organizationName: string;
-}): SearchSessionScope {
+function toSessionScope(session: SessionPayload): SearchSessionScope {
   return {
+    userId: session.sub,
     email: session.email,
     role: session.role,
     accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
     organizationName: session.organizationName,
   };
 }
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json({ error: "Account suspended." }, { status: 403 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   const scope = toSessionScope(session);
   const notifications = listScopedNotifications(scope);
@@ -55,13 +59,11 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-  if (session.accountStatus === "suspended") {
-    return NextResponse.json({ error: "Account suspended." }, { status: 403 });
-  }
+  await hydrateStoreFromPostgres();
+
+  const auth = await requireVerifiedSession(request);
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
   let body: {
     action?: unknown;
@@ -96,6 +98,7 @@ export async function PATCH(request: NextRequest) {
         { status: 404 },
       );
     }
+    await syncNotificationsToPostgres([updated]);
     const notifications = listScopedNotifications(scope);
     return NextResponse.json({
       notification: updated,
@@ -105,6 +108,7 @@ export async function PATCH(request: NextRequest) {
 
   if (body.action === "mark_all_read") {
     const updatedCount = markAllNotificationsRead(scope);
+    await syncNotificationsToPostgres(listScopedNotifications(scope));
     return NextResponse.json({
       updatedCount,
       unreadCount: 0,
@@ -114,6 +118,7 @@ export async function PATCH(request: NextRequest) {
   if (body.action === "update_preferences") {
     const prefsInput = body.preferences && typeof body.preferences === "object" ? body.preferences : {};
     const preferences = updateNotificationPreferences(session.email, prefsInput);
+    await syncNotificationPrefsToPostgres(preferences);
     return NextResponse.json({ preferences });
   }
 
