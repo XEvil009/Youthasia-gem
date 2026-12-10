@@ -18,6 +18,8 @@ import type {
   AuditLogEntry,
   BlogArticleRecord,
   BlogArticleStatus,
+  DocumentCategory,
+  DocumentRecord,
   EmployerRequirementRecord,
   EnquiryRecord,
   EnquiryStatus,
@@ -34,6 +36,7 @@ import type {
   OutboxEventRecord,
   PartnerReferralRecord,
   PartnerStatus,
+  PaymentOrderRecord,
   PayrollRecord,
   PayrollStatus,
   PortalSearchDomain,
@@ -160,6 +163,24 @@ interface WorkspaceStoreValue {
     input: Record<string, unknown>,
   ) => Promise<MutationResult<LeaveRequestRecord>>;
   setLeaveStatus: (id: string, status: LeaveRequestStatus) => Promise<void>;
+  documents: DocumentRecord[];
+  paymentOrders: PaymentOrderRecord[];
+  uploadDocument: (input: {
+    file: File;
+    category: DocumentCategory;
+    relatedRef?: string;
+  }) => Promise<MutationResult<DocumentRecord>>;
+  getSignedDocumentUrl: (
+    documentId: string,
+  ) => Promise<
+    { ok: true; signedUrl: string; expiresInSeconds: number } | { ok: false; error: string }
+  >;
+  removeDocument: (documentId: string) => Promise<boolean>;
+  initiateInvoicePayment: (invoiceId: string) => Promise<
+    | { ok: true; paymentOrder: PaymentOrderRecord; checkoutKeyId: string | null }
+    | { ok: false; error: string }
+  >;
+  refreshInvoicesAndPayments: () => Promise<void>;
   searchWorkspace: (
     query: string,
     domain?: PortalSearchDomain,
@@ -221,6 +242,8 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
   const [notificationPreferences, setNotificationPreferences] =
     useState<NotificationPreferenceRecord | null>(null);
   const [outboxEvents, setOutboxEvents] = useState<OutboxEventRecord[]>([]);
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [paymentOrders, setPaymentOrders] = useState<PaymentOrderRecord[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
 
   const refreshAuditLogs = useCallback(async () => {
@@ -382,6 +405,8 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           setUnreadNotificationCount(0);
           setNotificationPreferences(null);
           setOutboxEvents([]);
+          setDocuments([]);
+          setPaymentOrders([]);
           setIsHydrated(true);
         }
         return;
@@ -405,6 +430,8 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           audRes,
           attRes,
           ntfRes,
+          docRes,
+          payOrdRes,
         ] = await Promise.all([
           authFetch("/api/applications"),
           authFetch("/api/interviews"),
@@ -426,6 +453,10 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           isStaffOrAdmin ? authFetch("/api/audit") : Promise.resolve(null),
           authFetch("/api/attendance"),
           authFetch("/api/notifications"),
+          authFetch("/api/documents"),
+          isStaffOrAdmin || isEmployer
+            ? authFetch("/api/payments/razorpay/order")
+            : Promise.resolve(null),
         ]);
 
         if (!active) return;
@@ -520,6 +551,18 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           );
           setNotificationPreferences(data.preferences ?? null);
           setOutboxEvents(Array.isArray(data.outboxEvents) ? data.outboxEvents : []);
+        }
+        if (docRes?.ok) {
+          const data = (await docRes.json()) as { documents?: DocumentRecord[] };
+          setDocuments(Array.isArray(data.documents) ? data.documents : []);
+        }
+        if (payOrdRes?.ok) {
+          const data = (await payOrdRes.json()) as {
+            paymentOrders?: PaymentOrderRecord[];
+          };
+          setPaymentOrders(
+            Array.isArray(data.paymentOrders) ? data.paymentOrders : [],
+          );
         }
       } catch {
         // Fail closed cleanly without populating mock records
@@ -1261,6 +1304,155 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
     [authFetch],
   );
 
+  const uploadDocument = useCallback(
+    async (input: {
+      file: File;
+      category: DocumentCategory;
+      relatedRef?: string;
+    }): Promise<MutationResult<DocumentRecord>> => {
+      try {
+        const formData = new FormData();
+        formData.append("file", input.file);
+        formData.append("category", input.category);
+        if (input.relatedRef) {
+          formData.append("relatedRef", input.relatedRef);
+        }
+        const res = await authFetch("/api/documents", {
+          method: "POST",
+          body: formData,
+        });
+        const data = (await res.json()) as {
+          document?: DocumentRecord;
+          error?: string;
+        };
+        if (!res.ok || !data.document) {
+          return { ok: false, error: data.error ?? "Unable to upload private document." };
+        }
+        setDocuments((prev) => [data.document!, ...prev]);
+        void refreshAuditLogs();
+        return { ok: true, record: data.document };
+      } catch {
+        return { ok: false, error: "Network error while uploading private document." };
+      }
+    },
+    [authFetch, refreshAuditLogs],
+  );
+
+  const getSignedDocumentUrl = useCallback(
+    async (
+      documentId: string,
+    ): Promise<
+      { ok: true; signedUrl: string; expiresInSeconds: number } | { ok: false; error: string }
+    > => {
+      try {
+        const res = await authFetch(
+          `/api/documents?signedId=${encodeURIComponent(documentId)}`,
+        );
+        const data = (await res.json()) as {
+          signedUrl?: string;
+          expiresInSeconds?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.signedUrl) {
+          return { ok: false, error: data.error ?? "Unable to generate signed download URL." };
+        }
+        return {
+          ok: true,
+          signedUrl: data.signedUrl,
+          expiresInSeconds: data.expiresInSeconds ?? 300,
+        };
+      } catch {
+        return { ok: false, error: "Network error generating signed URL." };
+      }
+    },
+    [authFetch],
+  );
+
+  const removeDocument = useCallback(
+    async (documentId: string): Promise<boolean> => {
+      try {
+        const res = await authFetch(
+          `/api/documents?id=${encodeURIComponent(documentId)}`,
+          { method: "DELETE" },
+        );
+        if (!res.ok) return false;
+        setDocuments((prev) => prev.filter((item) => item.id !== documentId));
+        void refreshAuditLogs();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [authFetch, refreshAuditLogs],
+  );
+
+  const refreshInvoicesAndPayments = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [invRes, payOrdRes] = await Promise.all([
+        authFetch("/api/invoices"),
+        authFetch("/api/payments/razorpay/order"),
+      ]);
+      if (invRes.ok) {
+        const invData = (await invRes.json()) as { invoices?: InvoiceRecord[] };
+        if (Array.isArray(invData.invoices)) setInvoices(invData.invoices);
+      }
+      if (payOrdRes.ok) {
+        const payData = (await payOrdRes.json()) as {
+          paymentOrders?: PaymentOrderRecord[];
+        };
+        if (Array.isArray(payData.paymentOrders)) {
+          setPaymentOrders(payData.paymentOrders);
+        }
+      }
+      void refreshNotifications();
+      void refreshAuditLogs();
+    } catch {
+      // Ignore transient refresh failure
+    }
+  }, [authFetch, refreshAuditLogs, refreshNotifications, user]);
+
+  const initiateInvoicePayment = useCallback(
+    async (
+      invoiceId: string,
+    ): Promise<
+      | { ok: true; paymentOrder: PaymentOrderRecord; checkoutKeyId: string | null }
+      | { ok: false; error: string }
+    > => {
+      try {
+        const res = await authFetch("/api/payments/razorpay/order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ invoiceId }),
+        });
+        const data = (await res.json()) as {
+          paymentOrder?: PaymentOrderRecord;
+          checkoutKeyId?: string | null;
+          error?: string;
+        };
+        if (!res.ok || !data.paymentOrder) {
+          return {
+            ok: false,
+            error: data.error ?? "Unable to initialize Razorpay INR checkout order.",
+          };
+        }
+        setPaymentOrders((prev) => [data.paymentOrder!, ...prev]);
+        void refreshAuditLogs();
+        return {
+          ok: true,
+          paymentOrder: data.paymentOrder,
+          checkoutKeyId: data.checkoutKeyId ?? null,
+        };
+      } catch {
+        return {
+          ok: false,
+          error: "Network error initializing Razorpay INR checkout order.",
+        };
+      }
+    },
+    [authFetch, refreshAuditLogs],
+  );
+
   const searchWorkspace = useCallback(
     async (
       query: string,
@@ -1346,6 +1538,13 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         setAttendanceStatus,
         submitLeaveRequest,
         setLeaveStatus,
+        documents,
+        paymentOrders,
+        uploadDocument,
+        getSignedDocumentUrl,
+        removeDocument,
+        initiateInvoicePayment,
+        refreshInvoicesAndPayments,
         searchWorkspace,
         isHydrated,
       }}

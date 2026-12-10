@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import type { InvoiceRecord } from "@/modules/platform/types";
+import type { InvoiceRecord, PaymentOrderRecord } from "@/modules/platform/types";
 import { useAuth } from "../auth-provider";
 import { useWorkspaceStore } from "../workspace-store-provider";
 import { DocumentStatementModal } from "./document-statement-modal";
 import { formatInr, statusTone } from "./portal-helpers";
+import { PrivateDocumentsPanel } from "./private-documents-panel";
 import { SupportHelpdeskPanel } from "./support-helpdesk-panel";
 
 export function EmployerPortalView() {
@@ -17,17 +18,42 @@ export function EmployerPortalView() {
     applications,
     interviews,
     invoices,
+    paymentOrders,
     assignments,
     attendanceRecords,
     leaveRequests,
+    initiateInvoicePayment,
+    refreshInvoicesAndPayments,
   } = useWorkspaceStore();
 
   const [selectedInvoice, setSelectedInvoice] = useState<InvoiceRecord | null>(null);
+  const [checkoutInvoice, setCheckoutInvoice] = useState<InvoiceRecord | null>(null);
+  const [activeOrder, setActiveOrder] = useState<{
+    paymentOrder: PaymentOrderRecord;
+    checkoutKeyId: string | null;
+  } | null>(null);
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   const publishedVacancies = jobs.filter((j) => j.status === "Published");
   const shortlistedApps = applications.filter(
     (a) => a.stage === "Shortlisted" || a.stage === "Interview Scheduled",
   );
+
+  const handleStartCheckout = async (invoice: InvoiceRecord) => {
+    setCheckoutError(null);
+    setCheckoutBusy(true);
+    const res = await initiateInvoicePayment(invoice.id);
+    setCheckoutBusy(false);
+    if (!res.ok) {
+      setCheckoutError(res.error);
+      return;
+    }
+    setActiveOrder({
+      paymentOrder: res.paymentOrder,
+      checkoutKeyId: res.checkoutKeyId,
+    });
+  };
 
   return (
     <div className="space-y-8">
@@ -160,7 +186,7 @@ export function EmployerPortalView() {
 
       {/* Active Deployments & Invoices */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white lg:col-span-6">
+        <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white lg:col-span-5">
           <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
             <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
               Active Staffing Assignments ({assignments.length})
@@ -191,14 +217,23 @@ export function EmployerPortalView() {
           </div>
         </section>
 
-        <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white lg:col-span-6">
-          <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
-            <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
-              Client Billing &amp; GST Invoices ({invoices.length})
-            </h2>
-            <p className="text-xs text-[var(--ycs-color-muted)]">
-              All amounts in INR with 18% GST itemized.
-            </p>
+        <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ycs-color-border)] px-6 py-4">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+                Client Billing &amp; GST Invoices ({invoices.length})
+              </h2>
+              <p className="text-xs text-[var(--ycs-color-muted)]">
+                All amounts in INR with 18% GST itemized. Online settlement transitions upon signed webhook verification.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshInvoicesAndPayments()}
+              className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ycs-color-primary)] whitespace-nowrap"
+            >
+              Refresh Status
+            </button>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
@@ -208,40 +243,82 @@ export function EmployerPortalView() {
                   <th className="px-4 py-2.5 font-semibold">Organization</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Total (incl. GST)</th>
                   <th className="px-4 py-2.5 font-semibold">Status</th>
-                  <th className="px-6 py-2.5 text-right font-semibold">Statement</th>
+                  <th className="px-6 py-2.5 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--ycs-color-border)]">
-                {invoices.map((inv) => (
-                  <tr key={inv.id}>
-                    <td className="px-6 py-3 font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
-                      {inv.invoiceNumber}
-                    </td>
-                    <td className="px-4 py-3 text-[var(--ycs-color-muted)]">
-                      {inv.clientOrganization}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
-                      {formatInr(inv.totalInr)}
-                    </td>
-                    <td className={`px-4 py-3 font-semibold ${statusTone(inv.status)}`}>
-                      {inv.status}
-                    </td>
-                    <td className="px-6 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedInvoice(inv)}
-                        className="font-semibold text-[var(--ycs-color-info)] hover:underline underline-offset-4 whitespace-nowrap"
-                      >
-                        View GST Bill
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {invoices.map((inv) => {
+                  const payable = inv.status === "Issued" || inv.status === "Overdue";
+                  return (
+                    <tr key={inv.id}>
+                      <td className="px-6 py-3 font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                        {inv.invoiceNumber}
+                      </td>
+                      <td className="px-4 py-3 text-[var(--ycs-color-muted)]">
+                        {inv.clientOrganization}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                        {formatInr(inv.totalInr)}
+                      </td>
+                      <td className={`px-4 py-3 font-semibold ${statusTone(inv.status)}`}>
+                        {inv.status}
+                      </td>
+                      <td className="px-6 py-3 text-right">
+                        <div className="inline-flex items-center justify-end gap-3">
+                          {payable && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCheckoutError(null);
+                                setActiveOrder(null);
+                                setCheckoutInvoice(inv);
+                              }}
+                              className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-2.5 py-1 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
+                            >
+                              Pay Now (INR)
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedInvoice(inv)}
+                            className="font-semibold text-[var(--ycs-color-info)] hover:underline underline-offset-4 whitespace-nowrap"
+                          >
+                            View GST Bill
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+
+          {paymentOrders.length > 0 && (
+            <div className="border-t border-[var(--ycs-color-border)] px-6 py-3 text-xs text-[var(--ycs-color-muted)]">
+              <span className="font-semibold text-[var(--ycs-color-primary)]">
+                Recent Razorpay Orders:
+              </span>{" "}
+              {paymentOrders
+                .slice(0, 3)
+                .map(
+                  (ord) =>
+                    `${ord.invoiceNumber} · ${ord.razorpayOrderId} (${ord.status.toUpperCase()})`,
+                )
+                .join(" · ")}
+            </div>
+          )}
         </section>
       </div>
+
+      {/* Private Compliance Contracts & Shortlisted Candidate CVs */}
+      <PrivateDocumentsPanel
+        defaultCategory="compliance_contract"
+        heading="Compliance Agreements &amp; Shortlisted CVs"
+        description="Private master service agreements for your organization and time-limited signed CV links for shortlisted applicants."
+        allowUpload={user?.accountStatus === "active"}
+        defaultRelatedRef={requirements[0]?.referenceCode ?? ""}
+      />
 
       {/* Team Attendance & Approved Leave Register */}
       <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white">
@@ -319,6 +396,113 @@ export function EmployerPortalView() {
         target={selectedInvoice ? { kind: "invoice", invoice: selectedInvoice } : null}
         onClose={() => setSelectedInvoice(null)}
       />
+
+      {checkoutInvoice && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="razorpay-checkout-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="w-full max-w-lg rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6">
+            <div className="flex items-start justify-between gap-4 border-b border-[var(--ycs-color-border)] pb-4">
+              <div>
+                <h3
+                  id="razorpay-checkout-title"
+                  className="text-base font-semibold text-[var(--ycs-color-primary)]"
+                >
+                  Razorpay INR GST Invoice Checkout
+                </h3>
+                <p className="mt-0.5 font-mono-tabular text-xs text-[var(--ycs-color-muted)]">
+                  {checkoutInvoice.invoiceNumber} · {checkoutInvoice.clientOrganization}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutInvoice(null)}
+                className="text-xs font-semibold text-[var(--ycs-color-muted)] hover:text-[var(--ycs-color-primary)]"
+              >
+                Close
+              </button>
+            </div>
+
+            <dl className="mt-4 space-y-2 border-b border-[var(--ycs-color-border)] pb-4 text-xs">
+              <div className="flex justify-between">
+                <dt className="text-[var(--ycs-color-muted)]">Taxable Service Subtotal</dt>
+                <dd className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                  {formatInr(checkoutInvoice.subtotalInr)}
+                </dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-[var(--ycs-color-muted)]">IGST / CGST+SGST (18%)</dt>
+                <dd className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                  {formatInr(checkoutInvoice.gstInr)}
+                </dd>
+              </div>
+              <div className="flex justify-between pt-1 text-sm font-bold text-[var(--ycs-color-primary)]">
+                <dt>Authoritative Payable Total</dt>
+                <dd className="font-mono-tabular">{formatInr(checkoutInvoice.totalInr)}</dd>
+              </div>
+            </dl>
+
+            {checkoutError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-danger)]/30 bg-red-50 px-3 py-2 text-xs font-medium text-[var(--ycs-color-danger)]"
+              >
+                {checkoutError}
+              </div>
+            )}
+
+            {activeOrder ? (
+              <div className="mt-4 space-y-3 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-4 text-xs">
+                <p className="font-semibold text-[var(--ycs-color-primary)]">
+                  Payment Attempt Pending Webhook Confirmation
+                </p>
+                <p className="font-mono-tabular text-[var(--ycs-color-primary)]">
+                  Order ID: {activeOrder.paymentOrder.razorpayOrderId} · Amount:{" "}
+                  {formatInr(activeOrder.paymentOrder.amountPaise / 100)} (
+                  {activeOrder.paymentOrder.mode})
+                </p>
+                <p className="text-[var(--ycs-color-muted)]">
+                  Invoice settlement transitions to Paid strictly after signed Razorpay webhook verification (HMAC-SHA256).
+                </p>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void refreshInvoicesAndPayments()}
+                    className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-3.5 py-2 font-semibold text-white whitespace-nowrap"
+                  >
+                    Check Webhook Confirmation
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCheckoutInvoice(null)}
+                    className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-white px-3.5 py-2 font-semibold text-[var(--ycs-color-primary)] whitespace-nowrap"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[var(--ycs-color-muted)]">
+                  Amount is calculated on the server directly from your GST invoice.
+                </p>
+                <button
+                  type="button"
+                  disabled={checkoutBusy}
+                  onClick={() => void handleStartCheckout(checkoutInvoice)}
+                  className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] disabled:opacity-60 whitespace-nowrap"
+                >
+                  {checkoutBusy ? "Creating Order..." : "Create Razorpay INR Order"}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+

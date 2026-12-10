@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
   createJobApplication,
   listApplications,
@@ -112,6 +113,24 @@ export async function PATCH(request: NextRequest) {
 
   if (hasAllowedRole(session, ["staff", "admin"])) {
     const updated = updateApplicationStage(id, stage);
+    if (updated) {
+      await dispatchTransactionalEmail({
+        recipientEmail: updated.candidateEmail,
+        eventType: "APPLICATION_STAGE_UPDATED",
+        category: "RECRUITMENT",
+        targetRef: updated.referenceCode,
+        recipientScope: updated.candidateEmail,
+        outboxSummary: `Updated stage ${updated.stage} notice for ${updated.referenceCode}.`,
+        template: {
+          kind: "application_stage",
+          recipientName: updated.candidateName,
+          referenceCode: updated.referenceCode,
+          jobTitle: updated.jobTitle,
+          stage: updated.stage,
+        },
+        updateExistingOutboxByTargetRef: true,
+      });
+    }
     return NextResponse.json({ application: updated });
   }
 

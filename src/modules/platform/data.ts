@@ -2,6 +2,7 @@ import type {
   AttendanceLedgerRecord,
   AuditLogEntry,
   BlogArticleRecord,
+  DocumentRecord,
   EmployerRequirementRecord,
   EnquiryRecord,
   InAppNotificationRecord,
@@ -11,6 +12,7 @@ import type {
   LeaveRequestRecord,
   OutboxEventRecord,
   PartnerReferralRecord,
+  PaymentOrderRecord,
   PayrollRecord,
   StaffingAssignmentRecord,
   SupportTicketRecord,
@@ -1213,10 +1215,67 @@ export const INITIAL_OUTBOX_EVENTS: readonly OutboxEventRecord[] = [
     recipientScope: "Client Organization",
     channel: "in_app",
     deliveryStatus: "DELIVERED_IN_APP",
+    emailDeliveryStatus: "QUEUED_FALLBACK",
     summary: "Issued client billing notice for GST invoice YCS/2026-27/019.",
     createdAt: "2026-12-08T10:35:00Z",
   },
 ];
+
+export const INITIAL_DOCUMENTS: readonly DocumentRecord[] = [
+  {
+    id: "doc-seed-1",
+    referenceCode: "YCS-DOC-2026-301",
+    bucket: "ycs-candidate-cvs",
+    objectKey: "ycs-candidate-cvs/seed/arjun-mukherjee-cv-2026.pdf",
+    fileName: "arjun-mukherjee-cv-2026.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 248320,
+    category: "candidate_cv",
+    ownerEmail: "arjun.m@example.org",
+    organizationName: "",
+    relatedRef: "YCS-APP-2026-412",
+    sha256Checksum: "seed-sha256-arjun-cv",
+    storageMode: "server_verified_vault",
+    uploadedAt: "2026-12-07T09:28:00Z",
+  },
+  {
+    id: "doc-seed-2",
+    referenceCode: "YCS-DOC-2026-302",
+    bucket: "ycs-compliance-contracts",
+    objectKey: "ycs-compliance-contracts/seed/msa-bengal-precision-2026.pdf",
+    fileName: "msa-bengal-precision-2026.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 412640,
+    category: "compliance_contract",
+    ownerEmail: "hr@bengalprecision.example.org",
+    organizationName: "Bengal Precision Components",
+    relatedRef: "YCS-REQ-2026-208",
+    sha256Checksum: "seed-sha256-bpc-msa",
+    storageMode: "server_verified_vault",
+    uploadedAt: "2026-12-06T14:25:00Z",
+  },
+];
+
+export const INITIAL_PAYMENT_ORDERS: readonly PaymentOrderRecord[] = [
+  {
+    id: "payord-seed-1",
+    invoiceId: "inv-seed-1",
+    invoiceNumber: "YCS/2026-27/014",
+    clientOrganization: "Eastern Digital Systems Pvt. Ltd.",
+    razorpayOrderId: "order_ycs_seed_014",
+    razorpayPaymentId: "pay_ycs_seed_014",
+    webhookEventId: "evt_seed_014",
+    amountPaise: 10030000,
+    currency: "INR",
+    receipt: "YCS/2026-27/014",
+    signatureVerified: true,
+    status: "paid",
+    mode: "sandbox_preview",
+    createdAt: "2026-12-02T10:00:00Z",
+    settledAt: "2026-12-02T10:02:00Z",
+  },
+];
+
 
 
 

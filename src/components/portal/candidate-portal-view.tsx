@@ -14,6 +14,7 @@ import {
 import { useAuth } from "../auth-provider";
 import { DocumentStatementModal } from "./document-statement-modal";
 import { formatInr, statusTone } from "./portal-helpers";
+import { PrivateDocumentsPanel } from "./private-documents-panel";
 import { SupportHelpdeskPanel } from "./support-helpdesk-panel";
 
 const LEAVE_TYPES: readonly LeaveType[] = [
@@ -410,6 +411,15 @@ export function CandidatePortalView() {
           )}
         </section>
       </div>
+
+      {/* Private Candidate CV & Supporting Documents */}
+      <PrivateDocumentsPanel
+        defaultCategory="candidate_cv"
+        heading="Verified Private CV &amp; Document Vault"
+        description="Files stay strictly inside private access-controlled storage. Shortlisted hiring organizations receive time-limited 5-minute signed download URLs only."
+        allowUpload={true}
+        defaultRelatedRef={applications[0]?.referenceCode ?? ""}
+      />
 
       {/* Workforce Attendance & Leave Self-Service */}
       <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6">

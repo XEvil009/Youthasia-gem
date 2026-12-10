@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
   createLeaveRequest,
   listAssignments,
@@ -237,6 +238,24 @@ export async function PATCH(request: NextRequest) {
     const updated = updateLeaveRequestStatus(id, status, session.fullName);
     if (!updated) {
       return NextResponse.json({ error: "Leave request not found." }, { status: 404 });
+    }
+    if (isStaffOrAdmin && (updated.status === "Approved" || updated.status === "Rejected")) {
+      await dispatchTransactionalEmail({
+        recipientEmail: updated.requesterEmail,
+        eventType: "LEAVE_REVIEWED",
+        category: "HR",
+        targetRef: updated.referenceCode,
+        recipientScope: updated.requesterEmail,
+        outboxSummary: `Dispatched leave ${updated.status} email for ${updated.referenceCode}.`,
+        template: {
+          kind: "leave_reviewed",
+          recipientName: updated.workerName,
+          referenceCode: updated.referenceCode,
+          leaveType: updated.leaveType,
+          status: updated.status,
+        },
+        updateExistingOutboxByTargetRef: true,
+      });
     }
     return NextResponse.json({ leaveRequest: updated });
   }

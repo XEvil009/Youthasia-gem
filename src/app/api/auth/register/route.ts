@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { registerPublicAccount } from "@/lib/auth/session-auth";
+import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import { recordAuditEvent } from "@/modules/platform/store";
 
 export async function POST(request: NextRequest) {
@@ -33,6 +34,20 @@ export async function POST(request: NextRequest) {
     result.user.id,
     `Registered ${result.user.role} account for ${result.user.email} (${result.user.accountStatus}).`,
   );
+
+  await dispatchTransactionalEmail({
+    recipientEmail: result.user.email,
+    eventType: "ACCOUNT_VERIFICATION_CODE",
+    category: "SECURITY",
+    targetRef: result.user.id,
+    recipientScope: result.user.email,
+    outboxSummary: `Dispatched verification code notice for ${result.user.email}.`,
+    template: {
+      kind: "account_verification",
+      recipientName: result.user.fullName,
+      verificationCode: result.verificationCodePreview,
+    },
+  });
 
   return NextResponse.json(
     {

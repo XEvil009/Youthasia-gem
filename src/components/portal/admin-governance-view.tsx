@@ -53,6 +53,7 @@ export function AdminGovernanceView() {
     assignments,
     payrollRuns,
     invoices,
+    paymentOrders,
     supportTickets,
     auditLogs,
     outboxEvents,
@@ -537,6 +538,56 @@ export function AdminGovernanceView() {
         </section>
       </div>
 
+      {/* Razorpay INR Payment Reconciliation Ledger */}
+      <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white">
+        <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
+          <h2 className="text-base font-semibold text-[var(--ycs-color-primary)]">
+            Razorpay INR Payment Reconciliation ({paymentOrders.length})
+          </h2>
+          <p className="text-xs text-[var(--ycs-color-muted)]">
+            Server-created INR orders and HMAC-SHA256 webhook settlement confirmations.
+          </p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] text-[var(--ycs-color-muted)]">
+                <th className="px-6 py-2.5 font-semibold">Order ID</th>
+                <th className="px-4 py-2.5 font-semibold">Invoice #</th>
+                <th className="px-4 py-2.5 font-semibold">Client</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Amount INR</th>
+                <th className="px-4 py-2.5 font-semibold">Webhook Verification</th>
+                <th className="px-6 py-2.5 font-semibold">State</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--ycs-color-border)]">
+              {paymentOrders.map((ord) => (
+                <tr key={ord.id}>
+                  <td className="px-6 py-2.5 font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                    {ord.razorpayOrderId}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular text-[var(--ycs-color-primary)]">
+                    {ord.invoiceNumber}
+                  </td>
+                  <td className="px-4 py-2.5 text-[var(--ycs-color-muted)]">
+                    {ord.clientOrganization}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
+                    {formatInr(ord.amountPaise / 100)}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular text-[var(--ycs-color-muted)]">
+                    {ord.signatureVerified ? "HMAC_VERIFIED" : "AWAITING_WEBHOOK"} · {ord.mode}
+                  </td>
+                  <td className={`px-6 py-2.5 font-mono-tabular font-semibold ${statusTone(ord.status)}`}>
+                    {ord.status.toUpperCase()}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Support Helpdesk Resolution Queue */}
       <section className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white">
         <div className="border-b border-[var(--ycs-color-border)] px-6 py-4">
@@ -678,6 +729,7 @@ export function AdminGovernanceView() {
                 <th className="px-4 py-2.5 font-semibold">Event Type</th>
                 <th className="px-4 py-2.5 font-semibold">Target Ref</th>
                 <th className="px-4 py-2.5 font-semibold">Recipient Scope</th>
+                <th className="px-4 py-2.5 font-semibold">Email Adapter</th>
                 <th className="px-6 py-2.5 font-semibold">Delivery</th>
               </tr>
             </thead>
@@ -695,6 +747,9 @@ export function AdminGovernanceView() {
                   </td>
                   <td className="px-4 py-2.5 text-[var(--ycs-color-muted)]">
                     {evt.recipientScope}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular text-[var(--ycs-color-primary)]">
+                    {evt.emailDeliveryStatus ?? "IN_APP_ONLY"}
                   </td>
                   <td className="px-6 py-2.5 font-mono-tabular font-semibold text-[var(--ycs-color-success)]">
                     {evt.deliveryStatus}

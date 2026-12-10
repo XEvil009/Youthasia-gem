@@ -472,7 +472,18 @@ export interface NotificationPreferenceRecord {
 }
 
 export type OutboxDeliveryChannel = "in_app" | "email_adapter";
-export type OutboxDeliveryStatus = "DELIVERED_IN_APP" | "QUEUED_ADAPTER";
+export type OutboxDeliveryStatus =
+  | "DELIVERED_IN_APP"
+  | "QUEUED_ADAPTER"
+  | "SENT_RESEND"
+  | "QUEUED_FALLBACK"
+  | "FAILED_RETRY";
+
+export type EmailDeliveryStatus =
+  | "NOT_APPLICABLE"
+  | "SENT_RESEND"
+  | "QUEUED_FALLBACK"
+  | "FAILED_RETRY";
 
 export interface OutboxEventRecord {
   id: string;
@@ -482,8 +493,58 @@ export interface OutboxEventRecord {
   recipientScope: string;
   channel: OutboxDeliveryChannel;
   deliveryStatus: OutboxDeliveryStatus;
+  emailDeliveryStatus?: EmailDeliveryStatus;
+  providerMessageId?: string;
   summary: string;
   createdAt: string;
 }
+
+export type DocumentBucket =
+  | "ycs-candidate-cvs"
+  | "ycs-compliance-contracts"
+  | "ycs-generated-statements";
+
+export type DocumentCategory =
+  | "candidate_cv"
+  | "compliance_contract"
+  | "statement_archive";
+
+export interface DocumentRecord {
+  id: string;
+  referenceCode: string;
+  bucket: DocumentBucket;
+  objectKey: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  category: DocumentCategory;
+  ownerEmail: string;
+  organizationName: string;
+  relatedRef: string;
+  sha256Checksum: string;
+  storageMode: "supabase_signed" | "server_verified_vault";
+  uploadedAt: string;
+}
+
+export type PaymentOrderStatus = "created" | "attempted" | "paid" | "failed";
+
+export interface PaymentOrderRecord {
+  id: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  clientOrganization: string;
+  razorpayOrderId: string;
+  razorpayPaymentId?: string;
+  webhookEventId?: string;
+  amountPaise: number;
+  currency: "INR";
+  receipt: string;
+  signatureVerified: boolean;
+  status: PaymentOrderStatus;
+  mode: "live_api" | "sandbox_preview";
+  createdAt: string;
+  settledAt?: string;
+}
+
 
 

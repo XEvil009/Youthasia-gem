@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
   createInterview,
   listApplications,
@@ -74,6 +75,29 @@ export async function POST(request: NextRequest) {
   const result = createInterview(body);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
+  }
+
+  const linkedApp = listApplications().find(
+    (app) => app.id === result.record.applicationId,
+  );
+  if (linkedApp?.candidateEmail) {
+    await dispatchTransactionalEmail({
+      recipientEmail: linkedApp.candidateEmail,
+      eventType: "INTERVIEW_SCHEDULED",
+      category: "RECRUITMENT",
+      targetRef: result.record.referenceCode,
+      recipientScope: linkedApp.candidateEmail,
+      outboxSummary: `Sent interview invite notice for ${result.record.referenceCode}.`,
+      template: {
+        kind: "interview_scheduled",
+        recipientName: result.record.candidateName,
+        referenceCode: result.record.referenceCode,
+        jobTitle: result.record.jobTitle,
+        scheduledAt: result.record.scheduledAt,
+        mode: result.record.mode,
+      },
+      updateExistingOutboxByTargetRef: true,
+    });
   }
 
   return NextResponse.json({ interview: result.record }, { status: 201 });

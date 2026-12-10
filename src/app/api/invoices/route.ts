@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, resolveRequestSession } from "@/lib/auth/session-auth";
+import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
   createInvoice,
+  listEmployerRequirements,
   listInvoices,
   updateInvoice,
 } from "@/modules/platform/store";
@@ -62,6 +64,31 @@ export async function POST(request: NextRequest) {
   const result = createInvoice(body);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
+  }
+
+  const orgContact = listEmployerRequirements().find(
+    (req) =>
+      req.organizationName.toLowerCase() ===
+      result.record.clientOrganization.toLowerCase(),
+  )?.contactEmail;
+
+  if (orgContact) {
+    await dispatchTransactionalEmail({
+      recipientEmail: orgContact,
+      eventType: "INVOICE_ISSUED",
+      category: "PAYROLL_FINANCE",
+      targetRef: result.record.invoiceNumber,
+      recipientScope: result.record.clientOrganization,
+      outboxSummary: `Sent GST invoice notice for ${result.record.invoiceNumber}.`,
+      template: {
+        kind: "invoice_issued",
+        organizationName: result.record.clientOrganization,
+        invoiceNumber: result.record.invoiceNumber,
+        totalInr: result.record.totalInr,
+        dueDate: result.record.dueDate,
+      },
+      updateExistingOutboxByTargetRef: true,
+    });
   }
 
   return NextResponse.json({ invoice: result.record }, { status: 201 });
