@@ -313,9 +313,24 @@ const ALLOWED_SUPPORT_CATEGORIES: readonly SupportTicketCategory[] = [
   "Technical Issue",
 ];
 
+function randomHexUpper(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+}
+
+function nextEntityId(prefix: string): string {
+  const token =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID().slice(0, 12)
+      : randomHexUpper(6).toLowerCase();
+  return `${prefix}-${Date.now()}-${token}`;
+}
+
 function nextReferenceCode(prefix: string): string {
-  const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-  return `${prefix}-${new Date().getFullYear()}-${randomSuffix}`;
+  return `${prefix}-${new Date().getFullYear()}-${randomHexUpper(3)}`;
 }
 
 function appendAuditLog(
@@ -325,7 +340,7 @@ function appendAuditLog(
   summary: string,
 ): AuditLogEntry {
   const entry: AuditLogEntry = {
-    id: `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("aud"),
     timestamp: new Date().toISOString(),
     actorRole,
     action,
@@ -383,7 +398,7 @@ function dispatchNotificationEvent(input: {
 
   if (shouldCreateInApp) {
     const notification: InAppNotificationRecord = {
-      id: `ntf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: nextEntityId("ntf"),
       referenceCode: nextReferenceCode("YCS-NTF"),
       ...(cleanEmail ? { recipientEmail: cleanEmail } : {}),
       ...(input.recipientRole ? { recipientRole: input.recipientRole } : {}),
@@ -401,7 +416,7 @@ function dispatchNotificationEvent(input: {
   }
 
   const outboxEntry: OutboxEventRecord = {
-    id: `out-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("out"),
     eventType: input.eventType,
     category: input.category,
     targetRef: input.relatedRef,
@@ -540,7 +555,7 @@ export function createJob(input: {
 
   const salaryDisclosed = minParsed !== null && minParsed > 0;
   const slug = slugifyTitle(title, city);
-  const id = `job-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const id = nextEntityId("job");
 
   const record: YcsJob = {
     id,
@@ -657,7 +672,7 @@ export function createEnquiry(input: {
   }
 
   const record: EnquiryRecord = {
-    id: `enq-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("enq"),
     referenceCode: nextReferenceCode("YCS-ENQ"),
     name,
     email,
@@ -821,7 +836,7 @@ export function createJobApplication(input: {
       : undefined;
 
   const record: JobApplicationRecord = {
-    id: `app-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("app"),
     referenceCode: nextReferenceCode("YCS-APP"),
     jobId: job.id,
     jobSlug: job.slug,
@@ -961,7 +976,7 @@ export function createEmployerRequirement(input: {
   }
 
   const record: EmployerRequirementRecord = {
-    id: `req-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("req"),
     referenceCode: nextReferenceCode("YCS-REQ"),
     organizationName,
     contactName,
@@ -1065,7 +1080,7 @@ export function createInterview(input: {
   }
 
   const record: InterviewRecord = {
-    id: `int-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("int"),
     referenceCode: nextReferenceCode("YCS-INT"),
     applicationId: application.id,
     candidateName: application.candidateName,
@@ -1183,7 +1198,7 @@ export function createAssignment(input: {
   }
 
   const record: StaffingAssignmentRecord = {
-    id: `asg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("asg"),
     referenceCode: nextReferenceCode("YCS-ASG"),
     workerName,
     ...(workerEmailRaw ? { workerEmail: workerEmailRaw } : {}),
@@ -1292,7 +1307,7 @@ export function createPayrollRun(input: {
   const netPayableInr = Math.max(0, proratedGross - cleanDeductions);
 
   const record: PayrollRecord = {
-    id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("pay"),
     referenceCode: nextReferenceCode("YCS-PAY"),
     assignmentId: assignment.id,
     workerName: assignment.workerName,
@@ -1385,11 +1400,15 @@ export function createInvoice(input: {
   const cleanSubtotal = Math.round(subtotalInr);
   const gstInr = Math.round(cleanSubtotal * 0.18);
   const totalInr = cleanSubtotal + gstInr;
-  const seq = String(getInvoiceStore().length + 20).padStart(3, "0");
+  const maxSeq = getInvoiceStore().reduce((max, item) => {
+    const match = /\/(\d+)/.exec(item.invoiceNumber);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 19);
+  const seq = String(Math.max(maxSeq + 1, getInvoiceStore().length + 20)).padStart(3, "0");
 
   const record: InvoiceRecord = {
-    id: `inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    invoiceNumber: `YCS/2026-27/${seq}`,
+    id: nextEntityId("inv"),
+    invoiceNumber: `YCS/2026-27/${seq}-${randomHexUpper(2)}`,
     clientOrganization,
     serviceDescription,
     subtotalInr: cleanSubtotal,
@@ -1507,7 +1526,7 @@ export function createSupportTicket(input: {
   }
 
   const record: SupportTicketRecord = {
-    id: `sup-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("sup"),
     ticketCode: nextReferenceCode("YCS-SUP"),
     requesterName,
     requesterEmail,
@@ -1604,7 +1623,7 @@ export function createTrainingRegistration(input: {
   }
 
   const record: TrainingRegistrationRecord = {
-    id: `treg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("treg"),
     referenceCode: nextReferenceCode("YCS-TRN"),
     programmeId: programme.id,
     programmeTitle: programme.title,
@@ -1692,7 +1711,7 @@ export function createPartnerReferral(input: {
   }
 
   const record: PartnerReferralRecord = {
-    id: `prt-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("prt"),
     referenceCode: nextReferenceCode("YCS-PRT"),
     partnerName,
     contactEmail,
@@ -1894,7 +1913,7 @@ export function createBlogArticle(input: {
   const nowIso = new Date().toISOString();
 
   const record: BlogArticleRecord = {
-    id: `blog-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("blog"),
     slug: slugifyBlogTitle(title),
     title,
     category,
@@ -2098,7 +2117,7 @@ export function recordAttendanceEntry(input: {
   const reviewedBy = input.reviewedBy?.trim() || "YCS Payroll Operations";
 
   const record: AttendanceLedgerRecord = {
-    id: `att-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("att"),
     referenceCode: nextReferenceCode("YCS-ATT"),
     assignmentId: assignment.id,
     workerName: assignment.workerName,
@@ -2200,7 +2219,7 @@ export function createLeaveRequest(input: {
   }
 
   const record: LeaveRequestRecord = {
-    id: `lev-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("lev"),
     referenceCode: nextReferenceCode("YCS-LEV"),
     assignmentId: assignment.id,
     requesterEmail,
@@ -2268,7 +2287,7 @@ export function updateLeaveRequestStatus(
     );
     if (!existingEntry) {
       getAttendanceStore().unshift({
-        id: `att-lv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        id: nextEntityId("att-lv"),
         referenceCode: nextReferenceCode("YCS-ATT"),
         assignmentId: target.assignmentId,
         workerName: target.workerName,
@@ -2904,7 +2923,7 @@ export function appendEmailOutboxEvent(input: {
   summary: string;
 }): OutboxEventRecord {
   const entry: OutboxEventRecord = {
-    id: `out-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("out"),
     eventType: input.eventType,
     category: input.category,
     targetRef: input.targetRef,
@@ -2993,7 +3012,7 @@ export function createDocumentRecord(input: {
   actorRoleLabel: string;
 }): DocumentRecord {
   const doc: DocumentRecord = {
-    id: `doc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("doc"),
     referenceCode: nextReferenceCode("YCS-DOC"),
     bucket: input.bucket,
     objectKey: input.objectKey,
@@ -3131,7 +3150,7 @@ export function createPaymentOrderForInvoice(input: {
   mode: "live_api" | "sandbox_preview";
 }): PaymentOrderRecord {
   const record: PaymentOrderRecord = {
-    id: `payord-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: nextEntityId("payord"),
     invoiceId: input.invoice.id,
     invoiceNumber: input.invoice.invoiceNumber,
     clientOrganization: input.invoice.clientOrganization,
@@ -3305,6 +3324,91 @@ export interface WorkspaceSnapshot {
   paymentOrders?: PaymentOrderRecord[];
 }
 
+export type WorkspaceSnapshotKey = keyof WorkspaceSnapshot;
+
+export function captureWorkspaceSnapshot(
+  keys: readonly WorkspaceSnapshotKey[],
+): WorkspaceSnapshot {
+  const snapshot: WorkspaceSnapshot = {};
+  for (const key of keys) {
+    switch (key) {
+      case "jobs":
+        snapshot.jobs = getJobStore().map((item) => ({
+          ...item,
+          responsibilities: [...item.responsibilities],
+          qualifications: [...item.qualifications],
+          requiredDocuments: [...item.requiredDocuments],
+        }));
+        break;
+      case "enquiries":
+        snapshot.enquiries = getEnquiryStore().map((item) => ({ ...item }));
+        break;
+      case "applications":
+        snapshot.applications = getApplicationStore().map((item) => ({ ...item }));
+        break;
+      case "requirements":
+        snapshot.requirements = getRequirementStore().map((item) => ({ ...item }));
+        break;
+      case "interviews":
+        snapshot.interviews = getInterviewStore().map((item) => ({ ...item }));
+        break;
+      case "assignments":
+        snapshot.assignments = getAssignmentStore().map((item) => ({ ...item }));
+        break;
+      case "attendanceRecords":
+        snapshot.attendanceRecords = getAttendanceStore().map((item) => ({ ...item }));
+        break;
+      case "leaveRequests":
+        snapshot.leaveRequests = getLeaveStore().map((item) => ({ ...item }));
+        break;
+      case "payrollRuns":
+        snapshot.payrollRuns = getPayrollStore().map((item) => ({ ...item }));
+        break;
+      case "invoices":
+        snapshot.invoices = getInvoiceStore().map((item) => ({ ...item }));
+        break;
+      case "supportTickets":
+        snapshot.supportTickets = getSupportStore().map((item) => ({ ...item }));
+        break;
+      case "trainingRegistrations":
+        snapshot.trainingRegistrations = getTrainingRegStore().map((item) => ({ ...item }));
+        break;
+      case "partners":
+        snapshot.partners = getPartnerStore().map((item) => ({ ...item }));
+        break;
+      case "auditLogs":
+        snapshot.auditLogs = getAuditStore().map((item) => ({ ...item }));
+        break;
+      case "blogArticles":
+        snapshot.blogArticles = getBlogStore().map((item) => ({
+          ...item,
+          blocks: item.blocks.map((block) =>
+            block.type === "list" ? { ...block, items: [...block.items] } : { ...block },
+          ),
+        }));
+        break;
+      case "notifications":
+        snapshot.notifications = getNotificationStore().map((item) => ({ ...item }));
+        break;
+      case "notificationPrefs":
+        snapshot.notificationPrefs = Object.fromEntries(
+          Object.entries(getNotificationPrefStore()).map(([k, v]) => [k, { ...v }]),
+        );
+        break;
+      case "outboxEvents":
+        snapshot.outboxEvents = getOutboxStore().map((item) => ({ ...item }));
+        break;
+      case "documents":
+        snapshot.documents = getDocumentStore().map((item) => ({ ...item }));
+        break;
+      case "paymentOrders":
+        snapshot.paymentOrders = getPaymentOrderStore().map((item) => ({ ...item }));
+        break;
+    }
+  }
+  return snapshot;
+}
+
 export function hydrateWorkspaceSnapshot(snapshot: WorkspaceSnapshot): void {
   if (snapshot.jobs) globalForYcsStore.__ycsJobs = snapshot.jobs;
   if (snapshot.enquiries) globalForYcsStore.__ycsEnquiries = snapshot.enquiries;
@@ -3335,6 +3439,8 @@ export function hydrateWorkspaceSnapshot(snapshot: WorkspaceSnapshot): void {
   if (snapshot.documents) globalForYcsStore.__ycsDocuments = snapshot.documents;
   if (snapshot.paymentOrders) globalForYcsStore.__ycsPaymentOrders = snapshot.paymentOrders;
 }
+
+export const restoreWorkspaceSnapshot = hydrateWorkspaceSnapshot;
 
 export function getLatestAuditLogs(count = 1): AuditLogEntry[] {
   return getAuditStore().slice(0, count).map((item) => ({ ...item }));

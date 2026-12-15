@@ -6,36 +6,47 @@ import {
   resolveRequestSession,
   verifyUserEmailCode,
 } from "@/lib/auth/session-auth";
-import { syncAuditLogsToPostgres } from "@/lib/database/ycs-repository";
+import {
+  databaseErrorResponse,
+  isDatabasePersistenceError,
+  syncAuditLogsToPostgres,
+} from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import { isSupabaseAuthConfigured } from "@/lib/supabase/admin";
 import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
 
 export async function GET(request: NextRequest) {
-  const session = await resolveRequestSession(request);
-  const systemStatus = await getAuthSystemStatus();
+  try {
+    const session = await resolveRequestSession(request);
+    const systemStatus = await getAuthSystemStatus();
 
-  if (!session) {
+    if (!session) {
+      return NextResponse.json({
+        authenticated: false,
+        user: null,
+        systemStatus,
+      });
+    }
+
     return NextResponse.json({
-      authenticated: false,
-      user: null,
+      authenticated: true,
+      user: {
+        id: session.sub,
+        email: session.email,
+        fullName: session.fullName,
+        organizationName: session.organizationName,
+        role: session.role,
+        accountStatus: session.accountStatus,
+        emailVerified: session.emailVerified,
+      },
       systemStatus,
     });
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
+    }
+    throw error;
   }
-
-  return NextResponse.json({
-    authenticated: true,
-    user: {
-      id: session.sub,
-      email: session.email,
-      fullName: session.fullName,
-      organizationName: session.organizationName,
-      role: session.role,
-      accountStatus: session.accountStatus,
-      emailVerified: session.emailVerified,
-    },
-    systemStatus,
-  });
 }
 
 export async function POST(request: NextRequest) {
@@ -50,7 +61,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const session = await resolveRequestSession(request);
+  let session: Awaited<ReturnType<typeof resolveRequestSession>>;
+  try {
+    session = await resolveRequestSession(request);
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
+    }
+    throw error;
+  }
   const providedEmail =
     typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
 
@@ -75,7 +94,15 @@ export async function POST(request: NextRequest) {
   const auditTarget = session?.sub ?? targetIdentifier;
 
   if (body.action === "resend") {
-    const resend = await resendVerificationCode(targetIdentifier, clientIpKey);
+    let resend: Awaited<ReturnType<typeof resendVerificationCode>>;
+    try {
+      resend = await resendVerificationCode(targetIdentifier, clientIpKey);
+    } catch (error) {
+      if (isDatabasePersistenceError(error)) {
+        return databaseErrorResponse(error);
+      }
+      throw error;
+    }
     if (!resend.ok) {
       return NextResponse.json(
         { error: resend.error },
@@ -89,19 +116,26 @@ export async function POST(request: NextRequest) {
     }
 
     if (resend.otpForMailerOnly) {
-      await dispatchTransactionalEmail({
-        recipientEmail: resend.email,
-        eventType: "ACCOUNT_VERIFICATION_CODE_RESEND",
-        category: "SECURITY",
-        targetRef: auditTarget,
-        recipientScope: resend.email,
-        outboxSummary: `Resent verification code to ${resend.email}.`,
-        template: {
-          kind: "account_verification",
-          recipientName: resend.fullName,
-          verificationCode: resend.otpForMailerOnly,
-        },
-      });
+      try {
+        await dispatchTransactionalEmail({
+          recipientEmail: resend.email,
+          eventType: "ACCOUNT_VERIFICATION_CODE_RESEND",
+          category: "SECURITY",
+          targetRef: auditTarget,
+          recipientScope: resend.email,
+          outboxSummary: `Resent verification code to ${resend.email}.`,
+          template: {
+            kind: "account_verification",
+            recipientName: resend.fullName,
+            verificationCode: resend.otpForMailerOnly,
+          },
+        });
+      } catch (error) {
+        if (isDatabasePersistenceError(error)) {
+          return databaseErrorResponse(error);
+        }
+        throw error;
+      }
     }
 
     recordAuditEvent(
@@ -110,7 +144,11 @@ export async function POST(request: NextRequest) {
       auditTarget,
       `Dispatched fresh email verification code for ${resend.email}.`,
     );
-    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+    try {
+      await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
 
     return NextResponse.json({
       sent: true,
@@ -126,7 +164,15 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = await verifyUserEmailCode(targetIdentifier, code, clientIpKey);
+  let result: Awaited<ReturnType<typeof verifyUserEmailCode>>;
+  try {
+    result = await verifyUserEmailCode(targetIdentifier, code, clientIpKey);
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
+    }
+    throw error;
+  }
   if (!result.ok) {
     return NextResponse.json(
       { error: result.error },
@@ -145,7 +191,11 @@ export async function POST(request: NextRequest) {
     result.user.id,
     `Email address verified for ${result.user.email}.`,
   );
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({
     user: result.user,

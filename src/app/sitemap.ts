@@ -1,11 +1,13 @@
 import type { MetadataRoute } from "next";
+import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
 import { getSiteBaseUrl } from "@/lib/seo/structured-data";
 import { YCS_INDUSTRIES, YCS_SERVICES } from "@/modules/platform/data";
 import { listBlogArticles, listJobs } from "@/modules/platform/store";
 
 export const dynamic = "force-dynamic";
 
-export default function sitemap(): MetadataRoute.Sitemap {
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  await hydrateDomainsFromPostgres(["jobs", "blog"]);
   const baseUrl = getSiteBaseUrl();
   const todayIso = new Date().toISOString().slice(0, 10);
 

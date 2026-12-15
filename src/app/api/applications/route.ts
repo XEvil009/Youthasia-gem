@@ -6,23 +6,24 @@ import {
   resolveRequestSession,
 } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncApplicationToPostgres,
-  syncAuditLogsToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  isDatabasePersistenceError,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
   dispatchTransactionalEmail,
   resolveEmailLocale,
 } from "@/lib/notifications/resend-mailer";
 import {
+  captureWorkspaceSnapshot,
   createJobApplication,
   doesCandidateOwnApplication,
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
   listApplications,
+  restoreWorkspaceSnapshot,
   updateApplicationStage,
 } from "@/modules/platform/store";
 import type { ApplicationStage } from "@/modules/platform/types";
@@ -36,11 +37,15 @@ const ALLOWED_STAGES: readonly ApplicationStage[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  try {
+    await hydrateDomainsFromPostgres(["applications"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const allApplications = listApplications();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -73,8 +78,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -117,6 +120,12 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["jobs", "applications"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   const payload =
     session && session.role === "candidate"
       ? {
@@ -126,40 +135,57 @@ export async function POST(request: NextRequest) {
         }
       : body;
 
+  const snapshot = captureWorkspaceSnapshot([
+    "applications",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const result = createJobApplication(payload);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncApplicationToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+  try {
+    await syncMutationBundleToPostgres({
+      application: result.record,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
-  await dispatchTransactionalEmail({
-    recipientEmail: result.record.candidateEmail,
-    eventType: "APPLICATION_SUBMITTED",
-    category: "RECRUITMENT",
-    targetRef: result.record.referenceCode,
-    recipientScope: result.record.candidateEmail,
-    outboxSummary: `Sent application confirmation for ${result.record.referenceCode}.`,
-    locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
-    template: {
-      kind: "application_submitted",
-      recipientName: result.record.candidateName,
-      referenceCode: result.record.referenceCode,
-      jobTitle: result.record.jobTitle,
-      employerDisplay: result.record.employerDisplay,
-    },
-    updateExistingOutboxByTargetRef: true,
-  });
+  try {
+    await dispatchTransactionalEmail({
+      recipientEmail: result.record.candidateEmail,
+      eventType: "APPLICATION_SUBMITTED",
+      category: "RECRUITMENT",
+      targetRef: result.record.referenceCode,
+      recipientScope: result.record.candidateEmail,
+      outboxSummary: `Sent application confirmation for ${result.record.referenceCode}.`,
+      locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
+      template: {
+        kind: "application_submitted",
+        recipientName: result.record.candidateName,
+        referenceCode: result.record.referenceCode,
+        jobTitle: result.record.jobTitle,
+        employerDisplay: result.record.employerDisplay,
+      },
+      updateExistingOutboxByTargetRef: true,
+    });
+  } catch (err) {
+    if (!isDatabasePersistenceError(err)) {
+      // Email outbox tracking failure does not undo committed application
+    }
+  }
 
   return NextResponse.json({ application: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -184,6 +210,12 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["applications", "notification_prefs"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   const existing = listApplications().find((item) => item.id === id);
   if (!existing) {
     return NextResponse.json(
@@ -198,32 +230,51 @@ export async function PATCH(request: NextRequest) {
   );
 
   if (hasAllowedRole(session, ["staff", "admin"])) {
+    const snapshot = captureWorkspaceSnapshot([
+      "applications",
+      "auditLogs",
+      "notifications",
+      "outboxEvents",
+    ]);
     const updated = updateApplicationStage(id, stage);
     if (updated) {
-      await syncApplicationToPostgres(updated);
-      await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-      await syncNotificationsToPostgres(getLatestNotifications(2));
-      await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+      try {
+        await syncMutationBundleToPostgres({
+          application: updated,
+          auditLogs: getLatestAuditLogs(1),
+          notifications: getLatestNotifications(2),
+          outboxEvents: getLatestOutboxEvents(2),
+        });
+      } catch (error) {
+        restoreWorkspaceSnapshot(snapshot);
+        return databaseErrorResponse(error);
+      }
 
-      await dispatchTransactionalEmail({
-        recipientEmail: updated.candidateEmail,
-        eventType: "APPLICATION_STAGE_UPDATED",
-        category: "RECRUITMENT",
-        targetRef: updated.referenceCode,
-        recipientScope: updated.candidateEmail,
-        outboxSummary: `Updated stage ${updated.stage} notice for ${updated.referenceCode}.`,
-        locale,
-        respectPreference: true,
-        template: {
-          kind: "application_stage",
-          recipientName: updated.candidateName,
-          referenceCode: updated.referenceCode,
-          jobTitle: updated.jobTitle,
-          stage: updated.stage,
-          employerDisplay: updated.employerDisplay,
-        },
-        updateExistingOutboxByTargetRef: true,
-      });
+      try {
+        await dispatchTransactionalEmail({
+          recipientEmail: updated.candidateEmail,
+          eventType: "APPLICATION_STAGE_UPDATED",
+          category: "RECRUITMENT",
+          targetRef: updated.referenceCode,
+          recipientScope: updated.candidateEmail,
+          outboxSummary: `Updated stage ${updated.stage} notice for ${updated.referenceCode}.`,
+          locale,
+          respectPreference: true,
+          template: {
+            kind: "application_stage",
+            recipientName: updated.candidateName,
+            referenceCode: updated.referenceCode,
+            jobTitle: updated.jobTitle,
+            stage: updated.stage,
+            employerDisplay: updated.employerDisplay,
+          },
+          updateExistingOutboxByTargetRef: true,
+        });
+      } catch (err) {
+        if (!isDatabasePersistenceError(err)) {
+          // Email dispatch outbox update is best-effort after stage commit
+        }
+      }
     }
     return NextResponse.json({ application: updated });
   }
@@ -246,31 +297,50 @@ export async function PATCH(request: NextRequest) {
         { status: 403 },
       );
     }
+    const snapshot = captureWorkspaceSnapshot([
+      "applications",
+      "auditLogs",
+      "notifications",
+      "outboxEvents",
+    ]);
     const updated = updateApplicationStage(id, "Withdrawn");
     if (updated) {
-      await syncApplicationToPostgres(updated);
-      await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-      await syncNotificationsToPostgres(getLatestNotifications(2));
-      await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+      try {
+        await syncMutationBundleToPostgres({
+          application: updated,
+          auditLogs: getLatestAuditLogs(1),
+          notifications: getLatestNotifications(2),
+          outboxEvents: getLatestOutboxEvents(2),
+        });
+      } catch (error) {
+        restoreWorkspaceSnapshot(snapshot);
+        return databaseErrorResponse(error);
+      }
 
-      await dispatchTransactionalEmail({
-        recipientEmail: updated.candidateEmail,
-        eventType: "APPLICATION_STAGE_UPDATED",
-        category: "RECRUITMENT",
-        targetRef: updated.referenceCode,
-        recipientScope: updated.candidateEmail,
-        outboxSummary: `Sent withdrawal confirmation for ${updated.referenceCode}.`,
-        locale,
-        template: {
-          kind: "application_stage",
-          recipientName: updated.candidateName,
-          referenceCode: updated.referenceCode,
-          jobTitle: updated.jobTitle,
-          stage: updated.stage,
-          employerDisplay: updated.employerDisplay,
-        },
-        updateExistingOutboxByTargetRef: true,
-      });
+      try {
+        await dispatchTransactionalEmail({
+          recipientEmail: updated.candidateEmail,
+          eventType: "APPLICATION_STAGE_UPDATED",
+          category: "RECRUITMENT",
+          targetRef: updated.referenceCode,
+          recipientScope: updated.candidateEmail,
+          outboxSummary: `Sent withdrawal confirmation for ${updated.referenceCode}.`,
+          locale,
+          template: {
+            kind: "application_stage",
+            recipientName: updated.candidateName,
+            referenceCode: updated.referenceCode,
+            jobTitle: updated.jobTitle,
+            stage: updated.stage,
+            employerDisplay: updated.employerDisplay,
+          },
+          updateExistingOutboxByTargetRef: true,
+        });
+      } catch (err) {
+        if (!isDatabasePersistenceError(err)) {
+          // Email dispatch outbox update is best-effort after withdrawal commit
+        }
+      }
     }
     return NextResponse.json({ application: updated });
   }

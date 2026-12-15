@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { ArrowRightIcon, CheckIcon } from "@/components/icons";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
 import { listJobs } from "@/modules/platform/store";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +22,8 @@ const CANDIDATE_COMMITMENTS = [
   "Track application status codes, scheduled video or in-person interviews, or withdraw active applications inside the Candidate Portal.",
 ] as const;
 
-export default function ForJobSeekersPage() {
+export default async function ForJobSeekersPage() {
+  await hydrateDomainsFromPostgres(["jobs"]);
   const activeCount = listJobs().filter((j) => j.status === "Published").length;
 
   return (

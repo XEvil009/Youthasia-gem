@@ -1,18 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncApplicationToPostgres,
-  syncAuditLogsToPostgres,
-  syncInterviewToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  isDatabasePersistenceError,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
   dispatchTransactionalEmail,
   resolveEmailLocale,
 } from "@/lib/notifications/resend-mailer";
 import {
+  captureWorkspaceSnapshot,
   createInterview,
   doesCandidateOwnApplication,
   getApplicationById,
@@ -21,6 +20,7 @@ import {
   getLatestOutboxEvents,
   listApplications,
   listInterviews,
+  restoreWorkspaceSnapshot,
   updateInterview,
 } from "@/modules/platform/store";
 import type { InterviewStatus } from "@/modules/platform/types";
@@ -33,11 +33,17 @@ const ALLOWED_STATUSES: readonly InterviewStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  try {
+    await hydrateDomainsFromPostgres(
+      session.role === "candidate" ? ["interviews", "applications"] : ["interviews"],
+    );
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const allInterviews = listInterviews();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -73,8 +79,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage: "Only YCS staff or administrators may schedule interviews.",
@@ -88,48 +92,75 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  try {
+    await hydrateDomainsFromPostgres([
+      "applications",
+      "interviews",
+      "notification_prefs",
+    ]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot([
+    "interviews",
+    "applications",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const result = createInterview(body);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncInterviewToPostgres(result.record);
   const linkedApp = getApplicationById(result.record.applicationId);
-  if (linkedApp) {
-    await syncApplicationToPostgres(linkedApp);
+
+  try {
+    await syncMutationBundleToPostgres({
+      interview: result.record,
+      application: linkedApp,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
   }
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
 
   if (linkedApp?.candidateEmail) {
-    await dispatchTransactionalEmail({
-      recipientEmail: linkedApp.candidateEmail,
-      eventType: "INTERVIEW_SCHEDULED",
-      category: "RECRUITMENT",
-      targetRef: result.record.referenceCode,
-      recipientScope: linkedApp.candidateEmail,
-      outboxSummary: `Sent interview invite notice for ${result.record.referenceCode}.`,
-      locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
-      respectPreference: true,
-      template: {
-        kind: "interview_scheduled",
-        recipientName: result.record.candidateName,
-        referenceCode: result.record.referenceCode,
-        jobTitle: result.record.jobTitle,
-        scheduledAt: result.record.scheduledAt,
-        mode: result.record.mode,
-      },
-      updateExistingOutboxByTargetRef: true,
-    });
+    try {
+      await dispatchTransactionalEmail({
+        recipientEmail: linkedApp.candidateEmail,
+        eventType: "INTERVIEW_SCHEDULED",
+        category: "RECRUITMENT",
+        targetRef: result.record.referenceCode,
+        recipientScope: linkedApp.candidateEmail,
+        outboxSummary: `Sent interview invite notice for ${result.record.referenceCode}.`,
+        locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
+        respectPreference: true,
+        template: {
+          kind: "interview_scheduled",
+          recipientName: result.record.candidateName,
+          referenceCode: result.record.referenceCode,
+          jobTitle: result.record.jobTitle,
+          scheduledAt: result.record.scheduledAt,
+          mode: result.record.mode,
+        },
+        updateExistingOutboxByTargetRef: true,
+      });
+    } catch (err) {
+      if (!isDatabasePersistenceError(err)) {
+        // Best-effort outbox email update after interview scheduling commit
+      }
+    }
   }
 
   return NextResponse.json({ interview: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage:
@@ -161,13 +192,27 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["interviews"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot(["interviews", "auditLogs"]);
   const updated = updateInterview(id, { status, outcomeNotes });
   if (!updated) {
     return NextResponse.json({ error: "Interview not found." }, { status: 404 });
   }
 
-  await syncInterviewToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      interview: updated,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ interview: updated });
 }

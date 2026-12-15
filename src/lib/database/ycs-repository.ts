@@ -1,5 +1,6 @@
 import "server-only";
 
+import { NextResponse } from "next/server";
 import { Client, type QueryResultRow } from "pg";
 import {
   INITIAL_APPLICATIONS,
@@ -22,7 +23,10 @@ import {
   INITIAL_TRAINING_REGISTRATIONS,
   YCS_JOBS,
 } from "@/modules/platform/data";
-import { hydrateWorkspaceSnapshot } from "@/modules/platform/store";
+import {
+  hydrateWorkspaceSnapshot,
+  type WorkspaceSnapshot,
+} from "@/modules/platform/store";
 import type {
   AttendanceLedgerRecord,
   AuditLogEntry,
@@ -46,6 +50,63 @@ import type {
   TrainingRegistrationRecord,
   YcsJob,
 } from "@/modules/platform/types";
+
+export type RepoDomain =
+  | "jobs"
+  | "enquiries"
+  | "applications"
+  | "requirements"
+  | "interviews"
+  | "assignments"
+  | "attendance"
+  | "leave"
+  | "payroll"
+  | "invoices"
+  | "payment_orders"
+  | "support"
+  | "training"
+  | "partners"
+  | "audit"
+  | "blog"
+  | "notifications"
+  | "notification_prefs"
+  | "outbox"
+  | "documents";
+
+export class DatabasePersistenceError extends Error {
+  readonly operation: string;
+  readonly statusCode = 503;
+
+  constructor(operation: string, message: string, cause?: unknown) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = "DatabasePersistenceError";
+    this.operation = operation;
+  }
+}
+
+export function isDatabasePersistenceError(
+  error: unknown,
+): error is DatabasePersistenceError {
+  return error instanceof DatabasePersistenceError;
+}
+
+export function databaseErrorResponse(
+  error: unknown,
+  fallbackMessage = "Database persistence failed. Please retry shortly.",
+): NextResponse {
+  const detail =
+    error instanceof DatabasePersistenceError
+      ? error.message
+      : fallbackMessage;
+  return NextResponse.json(
+    {
+      error: detail,
+      code: "DATABASE_PERSISTENCE_FAILED",
+      retryable: true,
+    },
+    { status: 503 },
+  );
+}
 
 export interface PersistenceRuntimeStatus {
   postgresMode: "hyperdrive" | "direct_tls" | "preview_memory";
@@ -81,6 +142,60 @@ export interface PersistedStaffInvite {
   createdByEmail: string;
   expiresAt: string;
   consumedAt: string | null;
+}
+
+export interface MutationSyncBundle {
+  job?: YcsJob | null;
+  enquiry?: EnquiryRecord | null;
+  application?: JobApplicationRecord | null;
+  requirement?: EmployerRequirementRecord | null;
+  interview?: InterviewRecord | null;
+  assignment?: StaffingAssignmentRecord | null;
+  attendance?: AttendanceLedgerRecord | null;
+  leaveRequest?: LeaveRequestRecord | null;
+  payroll?: PayrollRecord | null;
+  invoice?: InvoiceRecord | null;
+  paymentOrder?: PaymentOrderRecord | null;
+  supportTicket?: SupportTicketRecord | null;
+  trainingRegistration?: TrainingRegistrationRecord | null;
+  partner?: PartnerReferralRecord | null;
+  blogArticle?: BlogArticleRecord | null;
+  document?: DocumentRecord | null;
+  deleteDocumentId?: string | null;
+  notifications?: readonly InAppNotificationRecord[];
+  notificationPrefs?: NotificationPreferenceRecord | null;
+  outboxEvents?: readonly OutboxEventRecord[];
+  auditLogs?: readonly AuditLogEntry[];
+}
+
+export type RazorpayWebhookPostgresResult =
+  | {
+      ok: true;
+      idempotentDuplicate: boolean;
+      paymentOrder: PaymentOrderRecord;
+      invoice: InvoiceRecord | null;
+      clientContactEmail: string | null;
+    }
+  | {
+      ok: false;
+      status: 400 | 404 | 422;
+      error: string;
+    };
+
+function generateShortEntropyHex(byteCount = 3): string {
+  const bytes = new Uint8Array(byteCount);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+}
+
+function generateUuidLikeId(prefix: string): string {
+  const uuid =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID().slice(0, 12)
+      : generateShortEntropyHex(6).toLowerCase();
+  return `${prefix}-${Date.now()}-${uuid}`;
 }
 
 async function resolveHyperdriveConnectionString(): Promise<string | null> {
@@ -163,11 +278,15 @@ export async function getPersistenceRuntimeStatus(): Promise<PersistenceRuntimeS
 
 async function withPostgresClient<T>(
   handler: (client: Client) => Promise<T>,
+  options: { operation?: string; throwOnError?: boolean } = {},
 ): Promise<{ ok: true; value: T } | { ok: false; skipped: boolean }> {
   const { connectionString, isHyperdrive } = await resolveConnectionString();
   if (!connectionString) {
     return { ok: false, skipped: true };
   }
+
+  const operation = options.operation ?? "postgres_query";
+  const throwOnError = options.throwOnError ?? true;
 
   const client = new Client({
     connectionString,
@@ -181,21 +300,62 @@ async function withPostgresClient<T>(
     await client.connect();
     const value = await handler(client);
     return { ok: true, value };
-  } catch {
-    return { ok: false, skipped: false };
+  } catch (error) {
+    if (error instanceof DatabasePersistenceError) {
+      throw error;
+    }
+    if (!throwOnError) {
+      return { ok: false, skipped: false };
+    }
+    throw new DatabasePersistenceError(
+      operation,
+      `PostgreSQL ${operation} failed.`,
+      error,
+    );
   } finally {
     await client.end().catch(() => undefined);
   }
 }
 
+async function withPostgresTransaction<T>(
+  operation: string,
+  handler: (client: Client) => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; skipped: true }> {
+  const result = await withPostgresClient(
+    async (client) => {
+      await client.query("BEGIN");
+      try {
+        const value = await handler(client);
+        await client.query("COMMIT");
+        return value;
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      }
+    },
+    { operation, throwOnError: true },
+  );
+  if (!result.ok) {
+    return { ok: false, skipped: true };
+  }
+  return result;
+}
+
 export async function executeParameterizedSql<Row extends QueryResultRow>(
   sql: string,
   params: readonly unknown[] = [],
+  options: { operation?: string; throwOnError?: boolean } = {},
 ): Promise<{ ok: true; rows: Row[] } | { ok: false; skipped: boolean }> {
-  const result = await withPostgresClient(async (client) => {
-    const res = await client.query<Row>(sql, [...params]);
-    return res.rows;
-  });
+  const result = await withPostgresClient(
+    async (client) => {
+      const res = await client.query<Row>(sql, [...params]);
+      return res.rows;
+    },
+    {
+      operation: options.operation ?? "parameterized_sql",
+      throwOnError: options.throwOnError ?? true,
+    },
+  );
   if (!result.ok) {
     return result;
   }
@@ -607,7 +767,7 @@ export async function dbClearRateLimit(scopeKey: string): Promise<void> {
   );
 }
 
-/* ==================== OPERATIONAL TABLES WRITE-THROUGH SYNC ==================== */
+/* ==================== OPERATIONAL TABLES WRITE-THROUGH & ATOMIC TRANSACTIONS ==================== */
 
 async function upsertJobWithClient(client: Client, job: YcsJob): Promise<void> {
   await client.query(
@@ -1134,6 +1294,32 @@ async function upsertNotificationWithClient(
   );
 }
 
+async function upsertNotificationPrefsWithClient(
+  client: Client,
+  prefs: NotificationPreferenceRecord,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO private.ycs_notification_preferences (
+       email, security_alerts, recruitment_updates,
+       hr_payroll_updates, billing_notices, training_notices, updated_at
+     ) VALUES ($1, true, $2, $3, $4, $5, $6)
+     ON CONFLICT (email) DO UPDATE SET
+       recruitment_updates = EXCLUDED.recruitment_updates,
+       hr_payroll_updates = EXCLUDED.hr_payroll_updates,
+       billing_notices = EXCLUDED.billing_notices,
+       training_notices = EXCLUDED.training_notices,
+       updated_at = EXCLUDED.updated_at`,
+    [
+      prefs.email.trim().toLowerCase(),
+      prefs.recruitmentUpdates,
+      prefs.hrPayrollUpdates,
+      prefs.billingNotices,
+      prefs.trainingNotices,
+      prefs.updatedAt,
+    ],
+  );
+}
+
 async function upsertOutboxWithClient(
   client: Client,
   evt: OutboxEventRecord,
@@ -1184,88 +1370,168 @@ async function upsertAuditLogWithClient(
   );
 }
 
-/* ---------- Public Single-Record Sync Exports ---------- */
+/* ---------- Atomic Bundle & Strict Single-Record Sync Exports ---------- */
+
+export async function syncMutationBundleToPostgres(
+  bundle: MutationSyncBundle,
+): Promise<void> {
+  await withPostgresTransaction("sync_mutation_bundle", async (client) => {
+    if (bundle.job) await upsertJobWithClient(client, bundle.job);
+    if (bundle.enquiry) await upsertEnquiryWithClient(client, bundle.enquiry);
+    if (bundle.requirement) {
+      await upsertRequirementWithClient(client, bundle.requirement);
+    }
+    if (bundle.application) {
+      await upsertApplicationWithClient(client, bundle.application);
+    }
+    if (bundle.interview) await upsertInterviewWithClient(client, bundle.interview);
+    if (bundle.assignment) await upsertAssignmentWithClient(client, bundle.assignment);
+    if (bundle.attendance) await upsertAttendanceWithClient(client, bundle.attendance);
+    if (bundle.leaveRequest) await upsertLeaveWithClient(client, bundle.leaveRequest);
+    if (bundle.payroll) await upsertPayrollWithClient(client, bundle.payroll);
+    if (bundle.invoice) await upsertInvoiceWithClient(client, bundle.invoice);
+    if (bundle.paymentOrder) {
+      await upsertPaymentOrderWithClient(client, bundle.paymentOrder);
+    }
+    if (bundle.supportTicket) {
+      await upsertSupportTicketWithClient(client, bundle.supportTicket);
+    }
+    if (bundle.trainingRegistration) {
+      await upsertTrainingRegWithClient(client, bundle.trainingRegistration);
+    }
+    if (bundle.partner) await upsertPartnerWithClient(client, bundle.partner);
+    if (bundle.blogArticle) await upsertBlogWithClient(client, bundle.blogArticle);
+    if (bundle.document) await upsertDocumentWithClient(client, bundle.document);
+    if (bundle.deleteDocumentId) {
+      await client.query(`DELETE FROM private.ycs_documents WHERE id = $1`, [
+        bundle.deleteDocumentId,
+      ]);
+    }
+    if (bundle.notificationPrefs) {
+      await upsertNotificationPrefsWithClient(client, bundle.notificationPrefs);
+    }
+    for (const item of bundle.notifications ?? []) {
+      await upsertNotificationWithClient(client, item);
+    }
+    for (const evt of bundle.outboxEvents ?? []) {
+      await upsertOutboxWithClient(client, evt);
+    }
+    for (const entry of bundle.auditLogs ?? []) {
+      await upsertAuditLogWithClient(client, entry);
+    }
+  });
+}
 
 export async function syncJobToPostgres(job: YcsJob): Promise<void> {
-  await withPostgresClient((c) => upsertJobWithClient(c, job));
+  await withPostgresClient((c) => upsertJobWithClient(c, job), { operation: "sync_job" });
 }
 
 export async function syncApplicationToPostgres(app: JobApplicationRecord): Promise<void> {
-  await withPostgresClient((c) => upsertApplicationWithClient(c, app));
+  await withPostgresClient((c) => upsertApplicationWithClient(c, app), {
+    operation: "sync_application",
+  });
 }
 
 export async function syncInterviewToPostgres(item: InterviewRecord): Promise<void> {
-  await withPostgresClient((c) => upsertInterviewWithClient(c, item));
+  await withPostgresClient((c) => upsertInterviewWithClient(c, item), {
+    operation: "sync_interview",
+  });
 }
 
 export async function syncEmployerRequirementToPostgres(
   req: EmployerRequirementRecord,
 ): Promise<void> {
-  await withPostgresClient((c) => upsertRequirementWithClient(c, req));
+  await withPostgresClient((c) => upsertRequirementWithClient(c, req), {
+    operation: "sync_requirement",
+  });
 }
 
 export async function syncEnquiryToPostgres(enq: EnquiryRecord): Promise<void> {
-  await withPostgresClient((c) => upsertEnquiryWithClient(c, enq));
+  await withPostgresClient((c) => upsertEnquiryWithClient(c, enq), {
+    operation: "sync_enquiry",
+  });
 }
 
 export async function syncAssignmentToPostgres(
   asg: StaffingAssignmentRecord,
 ): Promise<void> {
-  await withPostgresClient((c) => upsertAssignmentWithClient(c, asg));
+  await withPostgresClient((c) => upsertAssignmentWithClient(c, asg), {
+    operation: "sync_assignment",
+  });
 }
 
 export async function syncAttendanceToPostgres(
   att: AttendanceLedgerRecord,
 ): Promise<void> {
-  await withPostgresClient((c) => upsertAttendanceWithClient(c, att));
+  await withPostgresClient((c) => upsertAttendanceWithClient(c, att), {
+    operation: "sync_attendance",
+  });
 }
 
 export async function syncLeaveRequestToPostgres(
   lev: LeaveRequestRecord,
 ): Promise<void> {
-  await withPostgresClient((c) => upsertLeaveWithClient(c, lev));
+  await withPostgresClient((c) => upsertLeaveWithClient(c, lev), {
+    operation: "sync_leave_request",
+  });
 }
 
 export async function syncPayrollToPostgres(pay: PayrollRecord): Promise<void> {
-  await withPostgresClient((c) => upsertPayrollWithClient(c, pay));
+  await withPostgresClient((c) => upsertPayrollWithClient(c, pay), {
+    operation: "sync_payroll",
+  });
 }
 
 export async function syncInvoiceToPostgres(inv: InvoiceRecord): Promise<void> {
-  await withPostgresClient((c) => upsertInvoiceWithClient(c, inv));
+  await withPostgresClient((c) => upsertInvoiceWithClient(c, inv), {
+    operation: "sync_invoice",
+  });
 }
 
 export async function syncSupportTicketToPostgres(
   ticket: SupportTicketRecord,
 ): Promise<void> {
-  await withPostgresClient((c) => upsertSupportTicketWithClient(c, ticket));
+  await withPostgresClient((c) => upsertSupportTicketWithClient(c, ticket), {
+    operation: "sync_support_ticket",
+  });
 }
 
 export async function syncTrainingRegistrationToPostgres(
   reg: TrainingRegistrationRecord,
 ): Promise<void> {
-  await withPostgresClient((c) => upsertTrainingRegWithClient(c, reg));
+  await withPostgresClient((c) => upsertTrainingRegWithClient(c, reg), {
+    operation: "sync_training_registration",
+  });
 }
 
 export async function syncPartnerToPostgres(
   prt: PartnerReferralRecord,
 ): Promise<void> {
-  await withPostgresClient((c) => upsertPartnerWithClient(c, prt));
+  await withPostgresClient((c) => upsertPartnerWithClient(c, prt), {
+    operation: "sync_partner",
+  });
 }
 
 export async function syncBlogArticleToPostgres(
   article: BlogArticleRecord,
 ): Promise<void> {
-  await withPostgresClient((c) => upsertBlogWithClient(c, article));
+  await withPostgresClient((c) => upsertBlogWithClient(c, article), {
+    operation: "sync_blog_article",
+  });
 }
 
 export async function syncDocumentMetadataToPostgres(doc: DocumentRecord): Promise<void> {
-  await withPostgresClient((c) => upsertDocumentWithClient(c, doc));
+  await withPostgresClient((c) => upsertDocumentWithClient(c, doc), {
+    operation: "sync_document",
+  });
 }
 
 export async function deleteDocumentFromPostgres(docId: string): Promise<void> {
-  await executeParameterizedSql(
-    `DELETE FROM private.ycs_documents WHERE id = $1`,
-    [docId],
+  await withPostgresClient(
+    async (client) => {
+      await client.query(`DELETE FROM private.ycs_documents WHERE id = $1`, [docId]);
+    },
+    { operation: "delete_document" },
   );
 }
 
@@ -1273,7 +1539,7 @@ export async function syncNotificationsToPostgres(
   items: readonly InAppNotificationRecord[],
 ): Promise<void> {
   if (items.length === 0) return;
-  await withPostgresClient(async (c) => {
+  await withPostgresTransaction("sync_notifications", async (c) => {
     for (const item of items) {
       await upsertNotificationWithClient(c, item);
     }
@@ -1283,37 +1549,22 @@ export async function syncNotificationsToPostgres(
 export async function syncNotificationPrefsToPostgres(
   prefs: NotificationPreferenceRecord,
 ): Promise<void> {
-  await executeParameterizedSql(
-    `INSERT INTO private.ycs_notification_preferences (
-       email, security_alerts, recruitment_updates,
-       hr_payroll_updates, billing_notices, training_notices, updated_at
-     ) VALUES ($1, true, $2, $3, $4, $5, $6)
-     ON CONFLICT (email) DO UPDATE SET
-       recruitment_updates = EXCLUDED.recruitment_updates,
-       hr_payroll_updates = EXCLUDED.hr_payroll_updates,
-       billing_notices = EXCLUDED.billing_notices,
-       training_notices = EXCLUDED.training_notices,
-       updated_at = EXCLUDED.updated_at`,
-    [
-      prefs.email.trim().toLowerCase(),
-      prefs.recruitmentUpdates,
-      prefs.hrPayrollUpdates,
-      prefs.billingNotices,
-      prefs.trainingNotices,
-      prefs.updatedAt,
-    ],
-  );
+  await withPostgresClient((c) => upsertNotificationPrefsWithClient(c, prefs), {
+    operation: "sync_notification_prefs",
+  });
 }
 
 export async function syncOutboxEventToPostgres(evt: OutboxEventRecord): Promise<void> {
-  await withPostgresClient((c) => upsertOutboxWithClient(c, evt));
+  await withPostgresClient((c) => upsertOutboxWithClient(c, evt), {
+    operation: "sync_outbox_event",
+  });
 }
 
 export async function syncOutboxEventsToPostgres(
   evts: readonly OutboxEventRecord[],
 ): Promise<void> {
   if (evts.length === 0) return;
-  await withPostgresClient(async (c) => {
+  await withPostgresTransaction("sync_outbox_events", async (c) => {
     for (const evt of evts) {
       await upsertOutboxWithClient(c, evt);
     }
@@ -1324,7 +1575,7 @@ export async function syncAuditLogsToPostgres(
   entries: readonly AuditLogEntry[],
 ): Promise<void> {
   if (entries.length === 0) return;
-  await withPostgresClient(async (c) => {
+  await withPostgresTransaction("sync_audit_logs", async (c) => {
     for (const entry of entries) {
       await upsertAuditLogWithClient(c, entry);
     }
@@ -1335,457 +1586,882 @@ export async function syncPaymentEventToPostgres(
   payment: PaymentOrderRecord,
   invoice: InvoiceRecord,
 ): Promise<void> {
-  await withPostgresClient(async (c) => {
+  await withPostgresTransaction("sync_payment_event", async (c) => {
     await upsertInvoiceWithClient(c, invoice);
     await upsertPaymentOrderWithClient(c, payment);
   });
 }
 
-/* ==================== FULL MULTI-INSTANCE WORKSPACE HYDRATION ==================== */
+/* ---------- Atomic Single-Transaction Razorpay Webhook Reconciliation ---------- */
 
-async function seedBaselineIfEmpty(client: Client): Promise<void> {
-  const countRes = await client.query<{ cnt: number }>(
-    `SELECT count(*)::int AS cnt FROM private.ycs_jobs`,
-  );
-  if ((countRes.rows[0]?.cnt ?? 0) > 0) {
-    return;
-  }
-
-  for (const job of YCS_JOBS) await upsertJobWithClient(client, job);
-  for (const req of INITIAL_EMPLOYER_REQUIREMENTS) {
-    await upsertRequirementWithClient(client, req);
-  }
-  for (const app of INITIAL_APPLICATIONS) {
-    await upsertApplicationWithClient(client, app);
-  }
-  for (const intv of INITIAL_INTERVIEWS) {
-    await upsertInterviewWithClient(client, intv);
-  }
-  for (const enq of INITIAL_ENQUIRIES) {
-    await upsertEnquiryWithClient(client, enq);
-  }
-  for (const asg of INITIAL_ASSIGNMENTS) {
-    await upsertAssignmentWithClient(client, asg);
-  }
-  for (const att of INITIAL_ATTENDANCE_RECORDS) {
-    await upsertAttendanceWithClient(client, att);
-  }
-  for (const lev of INITIAL_LEAVE_REQUESTS) {
-    await upsertLeaveWithClient(client, lev);
-  }
-  for (const pay of INITIAL_PAYROLL_RUNS) {
-    await upsertPayrollWithClient(client, pay);
-  }
-  for (const inv of INITIAL_INVOICES) {
-    await upsertInvoiceWithClient(client, inv);
-  }
-  for (const pord of INITIAL_PAYMENT_ORDERS) {
-    await upsertPaymentOrderWithClient(client, pord);
-  }
-  for (const sup of INITIAL_SUPPORT_TICKETS) {
-    await upsertSupportTicketWithClient(client, sup);
-  }
-  for (const treg of INITIAL_TRAINING_REGISTRATIONS) {
-    await upsertTrainingRegWithClient(client, treg);
-  }
-  for (const prt of INITIAL_PARTNERS) {
-    await upsertPartnerWithClient(client, prt);
-  }
-  for (const blog of INITIAL_BLOG_ARTICLES) {
-    await upsertBlogWithClient(client, blog);
-  }
-  for (const doc of INITIAL_DOCUMENTS) {
-    await upsertDocumentWithClient(client, doc);
-  }
-  for (const ntf of INITIAL_NOTIFICATIONS) {
-    await upsertNotificationWithClient(client, ntf);
-  }
-  for (const out of INITIAL_OUTBOX_EVENTS) {
-    await upsertOutboxWithClient(client, out);
-  }
-  for (const aud of INITIAL_AUDIT_LOGS) {
-    await upsertAuditLogWithClient(client, aud);
-  }
+function mapPaymentOrderRow(r: QueryResultRow): PaymentOrderRecord {
+  return {
+    id: String(r.id),
+    invoiceId: String(r.invoice_id),
+    invoiceNumber: String(r.invoice_number),
+    clientOrganization: String(r.client_organization),
+    razorpayOrderId: String(r.razorpay_order_id),
+    ...(r.razorpay_payment_id ? { razorpayPaymentId: String(r.razorpay_payment_id) } : {}),
+    ...(r.webhook_event_id ? { webhookEventId: String(r.webhook_event_id) } : {}),
+    amountPaise: Number(r.amount_paise),
+    currency: "INR",
+    receipt: String(r.invoice_number),
+    signatureVerified: Boolean(r.signature_verified),
+    status: r.status as PaymentOrderRecord["status"],
+    mode: process.env.RAZORPAY_KEY_ID?.trim() ? "live_api" : "sandbox_preview",
+    createdAt: toIsoTimestamp(r.created_at),
+    ...(r.settled_at ? { settledAt: toIsoTimestamp(r.settled_at) } : {}),
+  };
 }
 
-export async function hydrateStoreFromPostgres(): Promise<boolean> {
-  const result = await withPostgresClient(async (client) => {
-    await seedBaselineIfEmpty(client);
+function mapInvoiceRow(r: QueryResultRow): InvoiceRecord {
+  return {
+    id: String(r.id),
+    invoiceNumber: String(r.invoice_number),
+    clientOrganization: String(r.client_organization),
+    serviceDescription: String(r.service_description),
+    subtotalInr: Number(r.subtotal_inr),
+    gstInr: Number(r.gst_inr),
+    totalInr: Number(r.total_inr),
+    dueDate: toIsoDate(r.due_date),
+    paymentReference: String(r.payment_reference ?? ""),
+    status: r.status as InvoiceRecord["status"],
+    issuedAt: toIsoDate(r.issued_at),
+  };
+}
 
-    const hasServiceStorage = Boolean(
-      process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
-        process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
-    );
+export async function reconcileRazorpayWebhookInPostgres(input: {
+  eventType: string;
+  webhookEventId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  amountPaise?: number;
+}): Promise<RazorpayWebhookPostgresResult | null> {
+  const txResult = await withPostgresTransaction(
+    "reconcile_razorpay_webhook",
+    async (client): Promise<RazorpayWebhookPostgresResult> => {
+      const duplicateRes = await client.query(
+        `SELECT id, invoice_id, invoice_number, client_organization,
+                razorpay_order_id, razorpay_payment_id, webhook_event_id,
+                amount_paise, currency, signature_verified, status,
+                created_at, settled_at
+         FROM private.ycs_payment_events
+         WHERE ($1 <> '' AND webhook_event_id = $1)
+            OR ($2 <> '' AND razorpay_payment_id = $2 AND status = 'paid')
+         LIMIT 1
+         FOR UPDATE`,
+        [input.webhookEventId, input.razorpayPaymentId],
+      );
 
-    const [
-      jobsRes,
-      enquiriesRes,
-      appsRes,
-      reqsRes,
-      interviewsRes,
-      assignmentsRes,
-      attendanceRes,
-      leaveRes,
-      payrollRes,
-      invoicesRes,
-      paymentsRes,
-      supportRes,
-      trainingRes,
-      partnersRes,
-      auditRes,
-      blogRes,
-      notifRes,
-      prefsRes,
-      outboxRes,
-      docsRes,
-    ] = await Promise.all([
-      client.query(`SELECT * FROM private.ycs_jobs ORDER BY published_at DESC, id ASC`),
-      client.query(`SELECT * FROM private.ycs_enquiries ORDER BY created_at DESC`),
-      client.query(`SELECT * FROM private.ycs_applications ORDER BY submitted_at DESC`),
-      client.query(
-        `SELECT * FROM private.ycs_employer_requirements ORDER BY submitted_at DESC`,
-      ),
-      client.query(`SELECT * FROM private.ycs_interviews ORDER BY created_at DESC`),
-      client.query(`SELECT * FROM private.ycs_staffing_assignments ORDER BY start_date DESC`),
-      client.query(`SELECT * FROM private.ycs_attendance_records ORDER BY updated_at DESC`),
-      client.query(`SELECT * FROM private.ycs_leave_requests ORDER BY created_at DESC`),
-      client.query(`SELECT * FROM private.ycs_payroll_runs ORDER BY reference_code DESC`),
-      client.query(`SELECT * FROM private.ycs_invoices ORDER BY issued_at DESC`),
-      client.query(`SELECT * FROM private.ycs_payment_events ORDER BY created_at DESC`),
-      client.query(`SELECT * FROM private.ycs_support_tickets ORDER BY created_at DESC`),
-      client.query(
-        `SELECT * FROM private.ycs_training_registrations ORDER BY submitted_at DESC`,
-      ),
-      client.query(`SELECT * FROM private.ycs_partner_referrals ORDER BY created_at DESC`),
-      client.query(`SELECT * FROM private.ycs_audit_logs ORDER BY timestamp DESC LIMIT 200`),
-      client.query(`SELECT * FROM private.ycs_blog_articles ORDER BY published_at DESC`),
-      client.query(`SELECT * FROM private.ycs_notifications ORDER BY created_at DESC LIMIT 250`),
-      client.query(`SELECT * FROM private.ycs_notification_preferences`),
-      client.query(`SELECT * FROM private.ycs_outbox_events ORDER BY created_at DESC LIMIT 200`),
-      client.query(`SELECT * FROM private.ycs_documents ORDER BY uploaded_at DESC`),
-    ]);
+      if (duplicateRes.rows[0]) {
+        const dupOrder = mapPaymentOrderRow(duplicateRes.rows[0]);
+        const dupInvRes = await client.query(
+          `SELECT id, invoice_number, client_organization, service_description,
+                  subtotal_inr, gst_inr, total_inr, currency, due_date,
+                  payment_reference, status, issued_at
+           FROM private.ycs_invoices
+           WHERE id = $1
+           LIMIT 1`,
+          [dupOrder.invoiceId],
+        );
+        return {
+          ok: true,
+          idempotentDuplicate: true,
+          paymentOrder: dupOrder,
+          invoice: dupInvRes.rows[0] ? mapInvoiceRow(dupInvRes.rows[0]) : null,
+          clientContactEmail: null,
+        };
+      }
 
-    const notificationPrefs: Record<string, NotificationPreferenceRecord> = {};
-    for (const r of prefsRes.rows) {
-      const email = String(r.email ?? "").toLowerCase();
-      if (!email) continue;
-      notificationPrefs[email] = {
-        email,
-        securityAlerts: true,
-        recruitmentUpdates: Boolean(r.recruitment_updates),
-        hrPayrollUpdates: Boolean(r.hr_payroll_updates),
-        billingNotices: Boolean(r.billing_notices),
-        trainingNotices: Boolean(r.training_notices),
-        updatedAt: toIsoTimestamp(r.updated_at),
+      const orderRes = await client.query(
+        `SELECT id, invoice_id, invoice_number, client_organization,
+                razorpay_order_id, razorpay_payment_id, webhook_event_id,
+                amount_paise, currency, signature_verified, status,
+                created_at, settled_at
+         FROM private.ycs_payment_events
+         WHERE razorpay_order_id = $1
+         LIMIT 1
+         FOR UPDATE`,
+        [input.razorpayOrderId],
+      );
+
+      if (!orderRes.rows[0]) {
+        return {
+          ok: false,
+          status: 404,
+          error: "Matching Razorpay order was not found in YCS billing ledger.",
+        };
+      }
+
+      const order = mapPaymentOrderRow(orderRes.rows[0]);
+      if (
+        typeof input.amountPaise === "number" &&
+        Number.isFinite(input.amountPaise) &&
+        input.amountPaise !== order.amountPaise
+      ) {
+        return {
+          ok: false,
+          status: 422,
+          error: "Webhook payment amount mismatch against server order amount.",
+        };
+      }
+
+      const invRes = await client.query(
+        `SELECT id, invoice_number, client_organization, service_description,
+                subtotal_inr, gst_inr, total_inr, currency, due_date,
+                payment_reference, status, issued_at
+         FROM private.ycs_invoices
+         WHERE id = $1
+         LIMIT 1
+         FOR UPDATE`,
+        [order.invoiceId],
+      );
+
+      if (!invRes.rows[0]) {
+        return {
+          ok: false,
+          status: 404,
+          error: "Referenced GST invoice was not found.",
+        };
+      }
+
+      const invoice = mapInvoiceRow(invRes.rows[0]);
+      const nowIso = new Date().toISOString();
+      const year = new Date().getFullYear();
+
+      if (input.eventType === "payment.failed") {
+        const failedOrder: PaymentOrderRecord = {
+          ...order,
+          status: "failed",
+          webhookEventId: input.webhookEventId,
+          razorpayPaymentId: input.razorpayPaymentId || order.razorpayPaymentId,
+          signatureVerified: true,
+        };
+        await upsertPaymentOrderWithClient(client, failedOrder);
+        await upsertAuditLogWithClient(client, {
+          id: generateUuidLikeId("aud"),
+          timestamp: nowIso,
+          actorRole: "Razorpay Webhook",
+          action: "RAZORPAY_PAYMENT_FAILED",
+          targetRef: invoice.invoiceNumber,
+          summary: `Recorded failed Razorpay payment attempt for order ${order.razorpayOrderId}.`,
+        });
+        return {
+          ok: true,
+          idempotentDuplicate: false,
+          paymentOrder: failedOrder,
+          invoice,
+          clientContactEmail: null,
+        };
+      }
+
+      const paidOrder: PaymentOrderRecord = {
+        ...order,
+        status: "paid",
+        signatureVerified: true,
+        webhookEventId: input.webhookEventId,
+        razorpayPaymentId: input.razorpayPaymentId,
+        settledAt: nowIso,
       };
+      const paidInvoice: InvoiceRecord = {
+        ...invoice,
+        status: "Paid",
+        paymentReference: input.razorpayPaymentId || order.razorpayOrderId,
+      };
+
+      await upsertInvoiceWithClient(client, paidInvoice);
+      await upsertPaymentOrderWithClient(client, paidOrder);
+
+      await upsertAuditLogWithClient(client, {
+        id: generateUuidLikeId("aud"),
+        timestamp: nowIso,
+        actorRole: "Razorpay Webhook",
+        action: "INVOICE_PAID_WEBHOOK",
+        targetRef: paidInvoice.invoiceNumber,
+        summary: `Verified HMAC-SHA256 webhook settled INR ${paidInvoice.totalInr.toLocaleString("en-IN")} (${paidInvoice.paymentReference}).`,
+      });
+
+      const employerNotif: InAppNotificationRecord = {
+        id: generateUuidLikeId("ntf"),
+        referenceCode: `YCS-NTF-${year}-${generateShortEntropyHex(3)}`,
+        recipientRole: "employer",
+        recipientOrg: paidInvoice.clientOrganization,
+        category: "PAYROLL_FINANCE",
+        priority: "high",
+        title: `Payment Settled — GST Invoice ${paidInvoice.invoiceNumber}`,
+        message: `INR ${paidInvoice.totalInr.toLocaleString("en-IN")} settled via Razorpay (${paidInvoice.paymentReference}). Tax receipt ready in Billing.`,
+        targetHref: "/portal",
+        relatedRef: paidInvoice.invoiceNumber,
+        isRead: false,
+        createdAt: nowIso,
+      };
+      const adminNotif: InAppNotificationRecord = {
+        id: generateUuidLikeId("ntf"),
+        referenceCode: `YCS-NTF-${year}-${generateShortEntropyHex(3)}`,
+        recipientRole: "admin",
+        category: "PAYROLL_FINANCE",
+        priority: "normal",
+        title: `Billing Settled — ${paidInvoice.clientOrganization}`,
+        message: `Invoice ${paidInvoice.invoiceNumber} marked Paid via webhook (${paidInvoice.paymentReference}).`,
+        targetHref: "/portal",
+        relatedRef: paidInvoice.invoiceNumber,
+        isRead: false,
+        createdAt: nowIso,
+      };
+      await upsertNotificationWithClient(client, employerNotif);
+      await upsertNotificationWithClient(client, adminNotif);
+
+      await upsertOutboxWithClient(client, {
+        id: generateUuidLikeId("out"),
+        eventType: "INVOICE_PAID_WEBHOOK",
+        category: "PAYROLL_FINANCE",
+        targetRef: paidInvoice.invoiceNumber,
+        recipientScope: paidInvoice.clientOrganization,
+        channel: "in_app",
+        deliveryStatus: "DELIVERED_IN_APP",
+        summary: `Confirmed Razorpay INR settlement for ${paidInvoice.invoiceNumber}.`,
+        createdAt: nowIso,
+      });
+      await upsertOutboxWithClient(client, {
+        id: generateUuidLikeId("out"),
+        eventType: "INVOICE_PAID_ADMIN_COPY",
+        category: "PAYROLL_FINANCE",
+        targetRef: paidInvoice.invoiceNumber,
+        recipientScope: "Admin Finance Governance",
+        channel: "in_app",
+        deliveryStatus: "DELIVERED_IN_APP",
+        summary: `Recorded webhook settlement ledger entry for ${paidInvoice.invoiceNumber}.`,
+        createdAt: nowIso,
+      });
+
+      const contactRes = await client.query<{ contact_email: string }>(
+        `SELECT contact_email
+         FROM private.ycs_employer_requirements
+         WHERE lower(organization_name) = lower($1)
+         ORDER BY submitted_at DESC
+         LIMIT 1`,
+        [paidInvoice.clientOrganization],
+      );
+
+      return {
+        ok: true,
+        idempotentDuplicate: false,
+        paymentOrder: paidOrder,
+        invoice: paidInvoice,
+        clientContactEmail: contactRes.rows[0]?.contact_email ?? null,
+      };
+    },
+  );
+
+  if (!txResult.ok) {
+    return null;
+  }
+  return txResult.value;
+}
+
+/* ==================== DOMAIN-SCOPED HYDRATION (ZERO SELECT *, NO AUTO-SEED) ==================== */
+
+export async function seedBaselineDemoDataToPostgres(): Promise<{
+  seeded: boolean;
+  reason?: string;
+}> {
+  if (process.env.YCS_ALLOW_DEMO_SEED !== "true") {
+    return {
+      seeded: false,
+      reason: "Set YCS_ALLOW_DEMO_SEED=true explicitly before running manual demo seeding.",
+    };
+  }
+
+  const txResult = await withPostgresTransaction("manual_seed_demo_data", async (client) => {
+    const countRes = await client.query<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM private.ycs_jobs`,
+    );
+    if ((countRes.rows[0]?.cnt ?? 0) > 0) {
+      return { seeded: false, reason: "Database already contains job records." };
     }
 
-    hydrateWorkspaceSnapshot({
-      jobs: jobsRes.rows.map((r) => ({
-        id: String(r.id),
-        slug: String(r.slug),
-        title: String(r.title),
-        employerDisplay: String(r.employer_display),
-        industry: String(r.industry),
-        city: String(r.city),
-        state: String(r.state),
-        workMode: r.work_mode as YcsJob["workMode"],
-        employmentType: r.employment_type as YcsJob["employmentType"],
-        experienceLevel: r.experience_level as YcsJob["experienceLevel"],
-        experienceRange: String(r.experience_range),
-        salaryMinInr: r.salary_min_inr === null ? null : Number(r.salary_min_inr),
-        salaryMaxInr: r.salary_max_inr === null ? null : Number(r.salary_max_inr),
-        compensationPeriod: r.compensation_period as YcsJob["compensationPeriod"],
-        salaryDisclosed: Boolean(r.salary_disclosed),
-        publishedAt: toIsoDate(r.published_at),
-        closingDate: toIsoDate(r.closing_date),
-        status: r.status as YcsJob["status"],
-        summary: String(r.summary),
-        responsibilities: Array.isArray(r.responsibilities)
-          ? (r.responsibilities as string[])
-          : [],
-        qualifications: Array.isArray(r.qualifications)
-          ? (r.qualifications as string[])
-          : [],
-        requiredDocuments: Array.isArray(r.required_documents)
-          ? (r.required_documents as string[])
-          : [],
-        featured: Boolean(r.featured),
-      })),
-      enquiries: enquiriesRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        name: String(r.name),
-        email: String(r.email),
-        phone: String(r.phone),
-        category: r.category as EnquiryRecord["category"],
-        message: String(r.message),
-        consentAccepted: Boolean(r.consent_accepted),
-        status: r.status as EnquiryRecord["status"],
-        createdAt: toIsoTimestamp(r.created_at),
-      })),
-      applications: appsRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        jobId: String(r.job_id),
-        jobSlug: String(r.job_slug),
-        jobTitle: String(r.job_title),
-        employerDisplay: String(r.employer_display),
-        candidateName: String(r.candidate_name),
-        candidateEmail: String(r.candidate_email),
-        ...(r.candidate_user_id ? { candidateUserId: String(r.candidate_user_id) } : {}),
-        candidatePhone: String(r.candidate_phone),
-        currentLocation: String(r.current_location),
-        experienceYears: String(r.experience_years),
-        noticePeriod: String(r.notice_period),
-        cvSummary: String(r.cv_summary),
-        consentAccepted: Boolean(r.consent_accepted),
-        stage: r.stage as JobApplicationRecord["stage"],
-        submittedAt: toIsoTimestamp(r.submitted_at),
-      })),
-      requirements: reqsRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        organizationName: String(r.organization_name),
-        contactName: String(r.contact_name),
-        contactEmail: String(r.contact_email),
-        contactPhone: String(r.contact_phone),
-        roleTitle: String(r.role_title),
-        serviceModel: String(r.service_model),
-        workMode: r.work_mode as EmployerRequirementRecord["workMode"],
-        headcount: Number(r.headcount),
-        locationCity: String(r.location_city),
-        budgetSummary: String(r.budget_summary),
-        notes: String(r.notes),
-        consentAccepted: Boolean(r.consent_accepted),
-        status: r.status as EmployerRequirementRecord["status"],
-        submittedAt: toIsoTimestamp(r.submitted_at),
-      })),
-      interviews: interviewsRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        applicationId: String(r.application_id),
-        candidateName: String(r.candidate_name),
-        jobTitle: String(r.job_title),
-        employerDisplay: String(r.employer_display),
-        scheduledAt: String(r.scheduled_at),
-        mode: r.mode as InterviewRecord["mode"],
-        locationOrLink: String(r.location_or_link),
-        interviewer: String(r.interviewer),
-        status: r.status as InterviewRecord["status"],
-        outcomeNotes: String(r.outcome_notes ?? ""),
-      })),
-      assignments: assignmentsRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        workerName: String(r.worker_name),
-        ...(r.worker_email ? { workerEmail: String(r.worker_email) } : {}),
-        clientOrganization: String(r.client_organization),
-        roleTitle: String(r.role_title),
-        worksiteCity: String(r.worksite_city),
-        employerOfRecordNote: String(r.employer_of_record_note),
-        startDate: toIsoDate(r.start_date),
-        monthlyGrossInr: Number(r.monthly_gross_inr),
-        status: r.status as StaffingAssignmentRecord["status"],
-      })),
-      attendanceRecords: attendanceRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        assignmentId: String(r.assignment_id),
-        workerName: String(r.worker_name),
-        ...(r.worker_email ? { workerEmail: String(r.worker_email) } : {}),
-        clientOrganization: String(r.client_organization),
-        periodLabel: String(r.period_label),
-        workDate: toIsoDate(r.work_date),
-        status: r.status as AttendanceLedgerRecord["status"],
-        source: r.source as AttendanceLedgerRecord["source"],
-        note: String(r.note),
-        reviewedBy: String(r.reviewed_by),
-        updatedAt: toIsoTimestamp(r.updated_at),
-      })),
-      leaveRequests: leaveRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        assignmentId: String(r.assignment_id),
-        requesterEmail: String(r.requester_email),
-        workerName: String(r.worker_name),
-        clientOrganization: String(r.client_organization),
-        leaveType: r.leave_type as LeaveRequestRecord["leaveType"],
-        startDate: toIsoDate(r.start_date),
-        endDate: toIsoDate(r.end_date),
-        daysRequested: Number(r.days_requested),
-        reasonSummary: String(r.reason_summary),
-        status: r.status as LeaveRequestRecord["status"],
-        reviewedBy: String(r.reviewed_by ?? ""),
-        reviewedAt: r.reviewed_at ? toIsoTimestamp(r.reviewed_at) : "",
-        createdAt: toIsoTimestamp(r.created_at),
-      })),
-      payrollRuns: payrollRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        assignmentId: String(r.assignment_id),
-        workerName: String(r.worker_name),
-        clientOrganization: String(r.client_organization),
-        periodLabel: String(r.period_label),
-        payableDays: Number(r.payable_days),
-        presentDays: Number(r.present_days),
-        grossInr: Number(r.gross_inr),
-        deductionsInr: Number(r.deductions_inr),
-        netPayableInr: Number(r.net_payable_inr),
-        status: r.status as PayrollRecord["status"],
-        ...(r.attendance_source_note
-          ? { attendanceSourceNote: String(r.attendance_source_note) }
-          : {}),
-      })),
-      invoices: invoicesRes.rows.map((r) => ({
-        id: String(r.id),
-        invoiceNumber: String(r.invoice_number),
-        clientOrganization: String(r.client_organization),
-        serviceDescription: String(r.service_description),
-        subtotalInr: Number(r.subtotal_inr),
-        gstInr: Number(r.gst_inr),
-        totalInr: Number(r.total_inr),
-        dueDate: toIsoDate(r.due_date),
-        paymentReference: String(r.payment_reference ?? ""),
-        status: r.status as InvoiceRecord["status"],
-        issuedAt: toIsoDate(r.issued_at),
-      })),
-      paymentOrders: paymentsRes.rows.map((r) => ({
-        id: String(r.id),
-        invoiceId: String(r.invoice_id),
-        invoiceNumber: String(r.invoice_number),
-        clientOrganization: String(r.client_organization),
-        razorpayOrderId: String(r.razorpay_order_id),
-        ...(r.razorpay_payment_id ? { razorpayPaymentId: String(r.razorpay_payment_id) } : {}),
-        ...(r.webhook_event_id ? { webhookEventId: String(r.webhook_event_id) } : {}),
-        amountPaise: Number(r.amount_paise),
-        currency: "INR",
-        receipt: String(r.invoice_number),
-        signatureVerified: Boolean(r.signature_verified),
-        status: r.status as PaymentOrderRecord["status"],
-        mode: process.env.RAZORPAY_KEY_ID?.trim() ? "live_api" : "sandbox_preview",
-        createdAt: toIsoTimestamp(r.created_at),
-        ...(r.settled_at ? { settledAt: toIsoTimestamp(r.settled_at) } : {}),
-      })),
-      supportTickets: supportRes.rows.map((r) => ({
-        id: String(r.id),
-        ticketCode: String(r.ticket_code),
-        requesterName: String(r.requester_name),
-        requesterEmail: String(r.requester_email),
-        requesterRole: r.requester_role as SupportTicketRecord["requesterRole"],
-        category: r.category as SupportTicketRecord["category"],
-        subject: String(r.subject),
-        message: String(r.message),
-        staffReply: String(r.staff_reply ?? ""),
-        status: r.status as SupportTicketRecord["status"],
-        createdAt: toIsoTimestamp(r.created_at),
-      })),
-      trainingRegistrations: trainingRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        programmeId: String(r.programme_id),
-        programmeTitle: String(r.programme_title),
-        learnerName: String(r.learner_name),
-        learnerEmail: String(r.learner_email),
-        learnerPhone: String(r.learner_phone),
-        city: String(r.city),
-        status: r.status as TrainingRegistrationRecord["status"],
-        submittedAt: toIsoTimestamp(r.submitted_at),
-      })),
-      partners: partnersRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        partnerName: String(r.partner_name),
-        contactEmail: String(r.contact_email),
-        region: String(r.region),
-        referredEntity: String(r.referred_entity),
-        commissionModel: String(r.commission_model),
-        status: r.status as PartnerReferralRecord["status"],
-        createdAt: toIsoTimestamp(r.created_at),
-      })),
-      auditLogs: auditRes.rows.map((r) => ({
-        id: String(r.id),
-        timestamp: toIsoTimestamp(r.timestamp),
-        actorRole: String(r.actor_role),
-        action: String(r.action),
-        targetRef: String(r.target_ref),
-        summary: String(r.summary),
-      })),
-      blogArticles: blogRes.rows.map((r) => ({
-        id: String(r.id),
-        slug: String(r.slug),
-        title: String(r.title),
-        category: r.category as BlogArticleRecord["category"],
-        summary: String(r.summary),
-        authorName: String(r.author_name),
-        authorRole: String(r.author_role),
-        publishedAt: toIsoDate(r.published_at),
-        readTimeLabel: String(r.read_time_label),
-        status: r.status as BlogArticleRecord["status"],
-        featured: Boolean(r.featured),
-        blocks: Array.isArray(r.blocks) ? (r.blocks as BlogContentBlock[]) : [],
-        createdAt: toIsoTimestamp(r.created_at),
-        updatedAt: toIsoTimestamp(r.updated_at),
-      })),
-      notifications: notifRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        ...(r.recipient_email ? { recipientEmail: String(r.recipient_email) } : {}),
-        ...(r.recipient_role
-          ? { recipientRole: r.recipient_role as InAppNotificationRecord["recipientRole"] }
-          : {}),
-        ...(r.recipient_org ? { recipientOrg: String(r.recipient_org) } : {}),
-        category: r.category as InAppNotificationRecord["category"],
-        priority: r.priority as InAppNotificationRecord["priority"],
-        title: String(r.title),
-        message: String(r.message),
-        targetHref: String(r.target_href),
-        relatedRef: String(r.related_ref),
-        isRead: Boolean(r.is_read),
-        createdAt: toIsoTimestamp(r.created_at),
-        ...(r.read_at ? { readAt: toIsoTimestamp(r.read_at) } : {}),
-      })),
-      notificationPrefs,
-      outboxEvents: outboxRes.rows.map((r) => ({
-        id: String(r.id),
-        eventType: String(r.event_type),
-        category: r.category as OutboxEventRecord["category"],
-        targetRef: String(r.target_ref),
-        recipientScope: String(r.recipient_scope),
-        channel: r.channel as OutboxEventRecord["channel"],
-        deliveryStatus: r.delivery_status as OutboxEventRecord["deliveryStatus"],
-        ...(r.email_delivery_status
-          ? {
-              emailDeliveryStatus:
-                r.email_delivery_status as OutboxEventRecord["emailDeliveryStatus"],
-            }
-          : {}),
-        ...(r.provider_message_id
-          ? { providerMessageId: String(r.provider_message_id) }
-          : {}),
-        summary: String(r.summary),
-        createdAt: toIsoTimestamp(r.created_at),
-      })),
-      documents: docsRes.rows.map((r) => ({
-        id: String(r.id),
-        referenceCode: String(r.reference_code),
-        bucket: r.bucket as DocumentRecord["bucket"],
-        objectKey: String(r.object_key),
-        fileName: String(r.file_name),
-        mimeType: String(r.mime_type),
-        sizeBytes: Number(r.size_bytes),
-        category: r.category as DocumentRecord["category"],
-        ownerEmail: String(r.owner_email),
-        organizationName: String(r.organization_name ?? ""),
-        relatedRef: String(r.related_ref ?? ""),
-        sha256Checksum: String(r.sha256_checksum ?? ""),
-        storageMode: hasServiceStorage ? "supabase_signed" : "server_verified_vault",
-        uploadedAt: toIsoTimestamp(r.uploaded_at),
-      })),
-    });
-
-    return true;
+    for (const job of YCS_JOBS) await upsertJobWithClient(client, job);
+    for (const req of INITIAL_EMPLOYER_REQUIREMENTS) {
+      await upsertRequirementWithClient(client, req);
+    }
+    for (const app of INITIAL_APPLICATIONS) {
+      await upsertApplicationWithClient(client, app);
+    }
+    for (const intv of INITIAL_INTERVIEWS) {
+      await upsertInterviewWithClient(client, intv);
+    }
+    for (const enq of INITIAL_ENQUIRIES) {
+      await upsertEnquiryWithClient(client, enq);
+    }
+    for (const asg of INITIAL_ASSIGNMENTS) {
+      await upsertAssignmentWithClient(client, asg);
+    }
+    for (const att of INITIAL_ATTENDANCE_RECORDS) {
+      await upsertAttendanceWithClient(client, att);
+    }
+    for (const lev of INITIAL_LEAVE_REQUESTS) {
+      await upsertLeaveWithClient(client, lev);
+    }
+    for (const pay of INITIAL_PAYROLL_RUNS) {
+      await upsertPayrollWithClient(client, pay);
+    }
+    for (const inv of INITIAL_INVOICES) {
+      await upsertInvoiceWithClient(client, inv);
+    }
+    for (const pord of INITIAL_PAYMENT_ORDERS) {
+      await upsertPaymentOrderWithClient(client, pord);
+    }
+    for (const sup of INITIAL_SUPPORT_TICKETS) {
+      await upsertSupportTicketWithClient(client, sup);
+    }
+    for (const treg of INITIAL_TRAINING_REGISTRATIONS) {
+      await upsertTrainingRegWithClient(client, treg);
+    }
+    for (const prt of INITIAL_PARTNERS) {
+      await upsertPartnerWithClient(client, prt);
+    }
+    for (const blog of INITIAL_BLOG_ARTICLES) {
+      await upsertBlogWithClient(client, blog);
+    }
+    for (const doc of INITIAL_DOCUMENTS) {
+      await upsertDocumentWithClient(client, doc);
+    }
+    for (const ntf of INITIAL_NOTIFICATIONS) {
+      await upsertNotificationWithClient(client, ntf);
+    }
+    for (const out of INITIAL_OUTBOX_EVENTS) {
+      await upsertOutboxWithClient(client, out);
+    }
+    for (const aud of INITIAL_AUDIT_LOGS) {
+      await upsertAuditLogWithClient(client, aud);
+    }
+    return { seeded: true };
   });
+
+  if (!txResult.ok) {
+    return { seeded: false, reason: "PostgreSQL database is not configured." };
+  }
+  return txResult.value;
+}
+
+export async function hydrateDomainsFromPostgres(
+  domains: readonly RepoDomain[],
+): Promise<boolean> {
+  const uniqueDomains = Array.from(new Set(domains));
+  if (uniqueDomains.length === 0) {
+    return false;
+  }
+
+  const result = await withPostgresClient(
+    async (client) => {
+      const hasServiceStorage = Boolean(
+        process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
+          process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
+      );
+
+      const snapshot: WorkspaceSnapshot = {};
+
+      await Promise.all(
+        uniqueDomains.map(async (domain) => {
+          switch (domain) {
+            case "jobs": {
+              const res = await client.query(
+                `SELECT id, slug, title, employer_display, industry, city, state,
+                        work_mode, employment_type, experience_level, experience_range,
+                        salary_min_inr, salary_max_inr, compensation_period, salary_disclosed,
+                        published_at, closing_date, status, summary, responsibilities,
+                        qualifications, required_documents, featured
+                 FROM private.ycs_jobs
+                 ORDER BY published_at DESC, id ASC`,
+              );
+              snapshot.jobs = res.rows.map((r) => ({
+                id: String(r.id),
+                slug: String(r.slug),
+                title: String(r.title),
+                employerDisplay: String(r.employer_display),
+                industry: String(r.industry),
+                city: String(r.city),
+                state: String(r.state),
+                workMode: r.work_mode as YcsJob["workMode"],
+                employmentType: r.employment_type as YcsJob["employmentType"],
+                experienceLevel: r.experience_level as YcsJob["experienceLevel"],
+                experienceRange: String(r.experience_range),
+                salaryMinInr: r.salary_min_inr === null ? null : Number(r.salary_min_inr),
+                salaryMaxInr: r.salary_max_inr === null ? null : Number(r.salary_max_inr),
+                compensationPeriod: r.compensation_period as YcsJob["compensationPeriod"],
+                salaryDisclosed: Boolean(r.salary_disclosed),
+                publishedAt: toIsoDate(r.published_at),
+                closingDate: toIsoDate(r.closing_date),
+                status: r.status as YcsJob["status"],
+                summary: String(r.summary),
+                responsibilities: Array.isArray(r.responsibilities)
+                  ? (r.responsibilities as string[])
+                  : [],
+                qualifications: Array.isArray(r.qualifications)
+                  ? (r.qualifications as string[])
+                  : [],
+                requiredDocuments: Array.isArray(r.required_documents)
+                  ? (r.required_documents as string[])
+                  : [],
+                featured: Boolean(r.featured),
+              }));
+              break;
+            }
+            case "enquiries": {
+              const res = await client.query(
+                `SELECT id, reference_code, name, email, phone, category, message,
+                        consent_accepted, status, created_at
+                 FROM private.ycs_enquiries
+                 ORDER BY created_at DESC`,
+              );
+              snapshot.enquiries = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                name: String(r.name),
+                email: String(r.email),
+                phone: String(r.phone),
+                category: r.category as EnquiryRecord["category"],
+                message: String(r.message),
+                consentAccepted: Boolean(r.consent_accepted),
+                status: r.status as EnquiryRecord["status"],
+                createdAt: toIsoTimestamp(r.created_at),
+              }));
+              break;
+            }
+            case "applications": {
+              const res = await client.query(
+                `SELECT id, reference_code, job_id, job_slug, job_title, employer_display,
+                        candidate_name, candidate_email, candidate_user_id, candidate_phone,
+                        current_location, experience_years, notice_period, cv_summary,
+                        consent_accepted, stage, submitted_at
+                 FROM private.ycs_applications
+                 ORDER BY submitted_at DESC`,
+              );
+              snapshot.applications = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                jobId: String(r.job_id),
+                jobSlug: String(r.job_slug),
+                jobTitle: String(r.job_title),
+                employerDisplay: String(r.employer_display),
+                candidateName: String(r.candidate_name),
+                candidateEmail: String(r.candidate_email),
+                ...(r.candidate_user_id ? { candidateUserId: String(r.candidate_user_id) } : {}),
+                candidatePhone: String(r.candidate_phone),
+                currentLocation: String(r.current_location),
+                experienceYears: String(r.experience_years),
+                noticePeriod: String(r.notice_period),
+                cvSummary: String(r.cv_summary),
+                consentAccepted: Boolean(r.consent_accepted),
+                stage: r.stage as JobApplicationRecord["stage"],
+                submittedAt: toIsoTimestamp(r.submitted_at),
+              }));
+              break;
+            }
+            case "requirements": {
+              const res = await client.query(
+                `SELECT id, reference_code, organization_name, contact_name, contact_email,
+                        contact_phone, role_title, service_model, work_mode, headcount,
+                        location_city, budget_summary, notes, consent_accepted, status, submitted_at
+                 FROM private.ycs_employer_requirements
+                 ORDER BY submitted_at DESC`,
+              );
+              snapshot.requirements = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                organizationName: String(r.organization_name),
+                contactName: String(r.contact_name),
+                contactEmail: String(r.contact_email),
+                contactPhone: String(r.contact_phone),
+                roleTitle: String(r.role_title),
+                serviceModel: String(r.service_model),
+                workMode: r.work_mode as EmployerRequirementRecord["workMode"],
+                headcount: Number(r.headcount),
+                locationCity: String(r.location_city),
+                budgetSummary: String(r.budget_summary),
+                notes: String(r.notes),
+                consentAccepted: Boolean(r.consent_accepted),
+                status: r.status as EmployerRequirementRecord["status"],
+                submittedAt: toIsoTimestamp(r.submitted_at),
+              }));
+              break;
+            }
+            case "interviews": {
+              const res = await client.query(
+                `SELECT id, reference_code, application_id, candidate_name, job_title,
+                        employer_display, scheduled_at, mode, location_or_link,
+                        interviewer, status, outcome_notes
+                 FROM private.ycs_interviews
+                 ORDER BY created_at DESC`,
+              );
+              snapshot.interviews = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                applicationId: String(r.application_id),
+                candidateName: String(r.candidate_name),
+                jobTitle: String(r.job_title),
+                employerDisplay: String(r.employer_display),
+                scheduledAt: String(r.scheduled_at),
+                mode: r.mode as InterviewRecord["mode"],
+                locationOrLink: String(r.location_or_link),
+                interviewer: String(r.interviewer),
+                status: r.status as InterviewRecord["status"],
+                outcomeNotes: String(r.outcome_notes ?? ""),
+              }));
+              break;
+            }
+            case "assignments": {
+              const res = await client.query(
+                `SELECT id, reference_code, worker_name, worker_email, client_organization,
+                        role_title, worksite_city, employer_of_record_note, start_date,
+                        monthly_gross_inr, status
+                 FROM private.ycs_staffing_assignments
+                 ORDER BY start_date DESC`,
+              );
+              snapshot.assignments = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                workerName: String(r.worker_name),
+                ...(r.worker_email ? { workerEmail: String(r.worker_email) } : {}),
+                clientOrganization: String(r.client_organization),
+                roleTitle: String(r.role_title),
+                worksiteCity: String(r.worksite_city),
+                employerOfRecordNote: String(r.employer_of_record_note),
+                startDate: toIsoDate(r.start_date),
+                monthlyGrossInr: Number(r.monthly_gross_inr),
+                status: r.status as StaffingAssignmentRecord["status"],
+              }));
+              break;
+            }
+            case "attendance": {
+              const res = await client.query(
+                `SELECT id, reference_code, assignment_id, worker_name, worker_email,
+                        client_organization, period_label, work_date, status, source,
+                        note, reviewed_by, updated_at
+                 FROM private.ycs_attendance_records
+                 ORDER BY updated_at DESC`,
+              );
+              snapshot.attendanceRecords = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                assignmentId: String(r.assignment_id),
+                workerName: String(r.worker_name),
+                ...(r.worker_email ? { workerEmail: String(r.worker_email) } : {}),
+                clientOrganization: String(r.client_organization),
+                periodLabel: String(r.period_label),
+                workDate: toIsoDate(r.work_date),
+                status: r.status as AttendanceLedgerRecord["status"],
+                source: r.source as AttendanceLedgerRecord["source"],
+                note: String(r.note),
+                reviewedBy: String(r.reviewed_by),
+                updatedAt: toIsoTimestamp(r.updated_at),
+              }));
+              break;
+            }
+            case "leave": {
+              const res = await client.query(
+                `SELECT id, reference_code, assignment_id, requester_email, worker_name,
+                        client_organization, leave_type, start_date, end_date,
+                        days_requested, reason_summary, status, reviewed_by, reviewed_at, created_at
+                 FROM private.ycs_leave_requests
+                 ORDER BY created_at DESC`,
+              );
+              snapshot.leaveRequests = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                assignmentId: String(r.assignment_id),
+                requesterEmail: String(r.requester_email),
+                workerName: String(r.worker_name),
+                clientOrganization: String(r.client_organization),
+                leaveType: r.leave_type as LeaveRequestRecord["leaveType"],
+                startDate: toIsoDate(r.start_date),
+                endDate: toIsoDate(r.end_date),
+                daysRequested: Number(r.days_requested),
+                reasonSummary: String(r.reason_summary),
+                status: r.status as LeaveRequestRecord["status"],
+                reviewedBy: String(r.reviewed_by ?? ""),
+                reviewedAt: r.reviewed_at ? toIsoTimestamp(r.reviewed_at) : "",
+                createdAt: toIsoTimestamp(r.created_at),
+              }));
+              break;
+            }
+            case "payroll": {
+              const res = await client.query(
+                `SELECT id, reference_code, assignment_id, worker_name, client_organization,
+                        period_label, payable_days, present_days, gross_inr,
+                        deductions_inr, net_payable_inr, status, attendance_source_note
+                 FROM private.ycs_payroll_runs
+                 ORDER BY reference_code DESC`,
+              );
+              snapshot.payrollRuns = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                assignmentId: String(r.assignment_id),
+                workerName: String(r.worker_name),
+                clientOrganization: String(r.client_organization),
+                periodLabel: String(r.period_label),
+                payableDays: Number(r.payable_days),
+                presentDays: Number(r.present_days),
+                grossInr: Number(r.gross_inr),
+                deductionsInr: Number(r.deductions_inr),
+                netPayableInr: Number(r.net_payable_inr),
+                status: r.status as PayrollRecord["status"],
+                ...(r.attendance_source_note
+                  ? { attendanceSourceNote: String(r.attendance_source_note) }
+                  : {}),
+              }));
+              break;
+            }
+            case "invoices": {
+              const res = await client.query(
+                `SELECT id, invoice_number, client_organization, service_description,
+                        subtotal_inr, gst_inr, total_inr, due_date,
+                        payment_reference, status, issued_at
+                 FROM private.ycs_invoices
+                 ORDER BY issued_at DESC`,
+              );
+              snapshot.invoices = res.rows.map(mapInvoiceRow);
+              break;
+            }
+            case "payment_orders": {
+              const res = await client.query(
+                `SELECT id, invoice_id, invoice_number, client_organization,
+                        razorpay_order_id, razorpay_payment_id, webhook_event_id,
+                        amount_paise, signature_verified, status,
+                        created_at, settled_at
+                 FROM private.ycs_payment_events
+                 ORDER BY created_at DESC`,
+              );
+              snapshot.paymentOrders = res.rows.map(mapPaymentOrderRow);
+              break;
+            }
+            case "support": {
+              const res = await client.query(
+                `SELECT id, ticket_code, requester_name, requester_email, requester_role,
+                        category, subject, message, staff_reply, status, created_at
+                 FROM private.ycs_support_tickets
+                 ORDER BY created_at DESC`,
+              );
+              snapshot.supportTickets = res.rows.map((r) => ({
+                id: String(r.id),
+                ticketCode: String(r.ticket_code),
+                requesterName: String(r.requester_name),
+                requesterEmail: String(r.requester_email),
+                requesterRole: r.requester_role as SupportTicketRecord["requesterRole"],
+                category: r.category as SupportTicketRecord["category"],
+                subject: String(r.subject),
+                message: String(r.message),
+                staffReply: String(r.staff_reply ?? ""),
+                status: r.status as SupportTicketRecord["status"],
+                createdAt: toIsoTimestamp(r.created_at),
+              }));
+              break;
+            }
+            case "training": {
+              const res = await client.query(
+                `SELECT id, reference_code, programme_id, programme_title,
+                        learner_name, learner_email, learner_phone, city, status, submitted_at
+                 FROM private.ycs_training_registrations
+                 ORDER BY submitted_at DESC`,
+              );
+              snapshot.trainingRegistrations = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                programmeId: String(r.programme_id),
+                programmeTitle: String(r.programme_title),
+                learnerName: String(r.learner_name),
+                learnerEmail: String(r.learner_email),
+                learnerPhone: String(r.learner_phone),
+                city: String(r.city),
+                status: r.status as TrainingRegistrationRecord["status"],
+                submittedAt: toIsoTimestamp(r.submitted_at),
+              }));
+              break;
+            }
+            case "partners": {
+              const res = await client.query(
+                `SELECT id, reference_code, partner_name, contact_email, region,
+                        referred_entity, commission_model, status, created_at
+                 FROM private.ycs_partner_referrals
+                 ORDER BY created_at DESC`,
+              );
+              snapshot.partners = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                partnerName: String(r.partner_name),
+                contactEmail: String(r.contact_email),
+                region: String(r.region),
+                referredEntity: String(r.referred_entity),
+                commissionModel: String(r.commission_model),
+                status: r.status as PartnerReferralRecord["status"],
+                createdAt: toIsoTimestamp(r.created_at),
+              }));
+              break;
+            }
+            case "audit": {
+              const res = await client.query(
+                `SELECT id, timestamp, actor_role, action, target_ref, summary
+                 FROM private.ycs_audit_logs
+                 ORDER BY timestamp DESC
+                 LIMIT 200`,
+              );
+              snapshot.auditLogs = res.rows.map((r) => ({
+                id: String(r.id),
+                timestamp: toIsoTimestamp(r.timestamp),
+                actorRole: String(r.actor_role),
+                action: String(r.action),
+                targetRef: String(r.target_ref),
+                summary: String(r.summary),
+              }));
+              break;
+            }
+            case "blog": {
+              const res = await client.query(
+                `SELECT id, slug, title, category, summary, author_name, author_role,
+                        published_at, read_time_label, status, featured, blocks,
+                        created_at, updated_at
+                 FROM private.ycs_blog_articles
+                 ORDER BY published_at DESC`,
+              );
+              snapshot.blogArticles = res.rows.map((r) => ({
+                id: String(r.id),
+                slug: String(r.slug),
+                title: String(r.title),
+                category: r.category as BlogArticleRecord["category"],
+                summary: String(r.summary),
+                authorName: String(r.author_name),
+                authorRole: String(r.author_role),
+                publishedAt: toIsoDate(r.published_at),
+                readTimeLabel: String(r.read_time_label),
+                status: r.status as BlogArticleRecord["status"],
+                featured: Boolean(r.featured),
+                blocks: Array.isArray(r.blocks) ? (r.blocks as BlogContentBlock[]) : [],
+                createdAt: toIsoTimestamp(r.created_at),
+                updatedAt: toIsoTimestamp(r.updated_at),
+              }));
+              break;
+            }
+            case "notifications": {
+              const res = await client.query(
+                `SELECT id, reference_code, recipient_email, recipient_role, recipient_org,
+                        category, priority, title, message, target_href, related_ref,
+                        is_read, created_at, read_at
+                 FROM private.ycs_notifications
+                 ORDER BY created_at DESC
+                 LIMIT 250`,
+              );
+              snapshot.notifications = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                ...(r.recipient_email ? { recipientEmail: String(r.recipient_email) } : {}),
+                ...(r.recipient_role
+                  ? { recipientRole: r.recipient_role as InAppNotificationRecord["recipientRole"] }
+                  : {}),
+                ...(r.recipient_org ? { recipientOrg: String(r.recipient_org) } : {}),
+                category: r.category as InAppNotificationRecord["category"],
+                priority: r.priority as InAppNotificationRecord["priority"],
+                title: String(r.title),
+                message: String(r.message),
+                targetHref: String(r.target_href),
+                relatedRef: String(r.related_ref),
+                isRead: Boolean(r.is_read),
+                createdAt: toIsoTimestamp(r.created_at),
+                ...(r.read_at ? { readAt: toIsoTimestamp(r.read_at) } : {}),
+              }));
+              break;
+            }
+            case "notification_prefs": {
+              const res = await client.query(
+                `SELECT email, recruitment_updates, hr_payroll_updates,
+                        billing_notices, training_notices, updated_at
+                 FROM private.ycs_notification_preferences`,
+              );
+              const notificationPrefs: Record<string, NotificationPreferenceRecord> = {};
+              for (const r of res.rows) {
+                const email = String(r.email ?? "").toLowerCase();
+                if (!email) continue;
+                notificationPrefs[email] = {
+                  email,
+                  securityAlerts: true,
+                  recruitmentUpdates: Boolean(r.recruitment_updates),
+                  hrPayrollUpdates: Boolean(r.hr_payroll_updates),
+                  billingNotices: Boolean(r.billing_notices),
+                  trainingNotices: Boolean(r.training_notices),
+                  updatedAt: toIsoTimestamp(r.updated_at),
+                };
+              }
+              snapshot.notificationPrefs = notificationPrefs;
+              break;
+            }
+            case "outbox": {
+              const res = await client.query(
+                `SELECT id, event_type, category, target_ref, recipient_scope,
+                        channel, delivery_status, email_delivery_status, provider_message_id,
+                        summary, created_at
+                 FROM private.ycs_outbox_events
+                 ORDER BY created_at DESC
+                 LIMIT 200`,
+              );
+              snapshot.outboxEvents = res.rows.map((r) => ({
+                id: String(r.id),
+                eventType: String(r.event_type),
+                category: r.category as OutboxEventRecord["category"],
+                targetRef: String(r.target_ref),
+                recipientScope: String(r.recipient_scope),
+                channel: r.channel as OutboxEventRecord["channel"],
+                deliveryStatus: r.delivery_status as OutboxEventRecord["deliveryStatus"],
+                ...(r.email_delivery_status
+                  ? {
+                      emailDeliveryStatus:
+                        r.email_delivery_status as OutboxEventRecord["emailDeliveryStatus"],
+                    }
+                  : {}),
+                ...(r.provider_message_id
+                  ? { providerMessageId: String(r.provider_message_id) }
+                  : {}),
+                summary: String(r.summary),
+                createdAt: toIsoTimestamp(r.created_at),
+              }));
+              break;
+            }
+            case "documents": {
+              const res = await client.query(
+                `SELECT id, reference_code, bucket, object_key, file_name, mime_type,
+                        size_bytes, category, owner_email, organization_name, related_ref,
+                        sha256_checksum, uploaded_at
+                 FROM private.ycs_documents
+                 ORDER BY uploaded_at DESC`,
+              );
+              snapshot.documents = res.rows.map((r) => ({
+                id: String(r.id),
+                referenceCode: String(r.reference_code),
+                bucket: r.bucket as DocumentRecord["bucket"],
+                objectKey: String(r.object_key),
+                fileName: String(r.file_name),
+                mimeType: String(r.mime_type),
+                sizeBytes: Number(r.size_bytes),
+                category: r.category as DocumentRecord["category"],
+                ownerEmail: String(r.owner_email),
+                organizationName: String(r.organization_name ?? ""),
+                relatedRef: String(r.related_ref ?? ""),
+                sha256Checksum: String(r.sha256_checksum ?? ""),
+                storageMode: hasServiceStorage ? "supabase_signed" : "server_verified_vault",
+                uploadedAt: toIsoTimestamp(r.uploaded_at),
+              }));
+              break;
+            }
+          }
+        }),
+      );
+
+      hydrateWorkspaceSnapshot(snapshot);
+      return true;
+    },
+    {
+      operation: `hydrate_domains(${uniqueDomains.join(",")})`,
+      throwOnError: true,
+    },
+  );
 
   return result.ok && result.value === true;
 }

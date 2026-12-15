@@ -1,14 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAssignmentToPostgres,
-  syncAuditLogsToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
-  syncPayrollToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
+  captureWorkspaceSnapshot,
   createAssignment,
   createPayrollRun,
   getLatestAuditLogs,
@@ -16,6 +14,7 @@ import {
   getLatestOutboxEvents,
   listAssignments,
   listPayrollRuns,
+  restoreWorkspaceSnapshot,
   updateAssignmentStatus,
   updatePayrollStatus,
 } from "@/modules/platform/store";
@@ -34,11 +33,19 @@ const ALLOWED_PAYROLL_STATUSES: readonly PayrollStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  if (!hasAllowedRole(session, ["staff", "admin", "employer"])) {
+    return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  }
+
+  try {
+    await hydrateDomainsFromPostgres(["assignments", "payroll"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   if (hasAllowedRole(session, ["staff", "admin"])) {
     return NextResponse.json({
@@ -47,27 +54,21 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (session.role === "employer") {
-    if (session.accountStatus !== "active" || !session.organizationName) {
-      return NextResponse.json({ assignments: [], payrollRuns: [] });
-    }
-    const org = session.organizationName.toLowerCase();
-    return NextResponse.json({
-      assignments: listAssignments().filter(
-        (asg) => asg.clientOrganization.toLowerCase() === org,
-      ),
-      payrollRuns: listPayrollRuns().filter(
-        (pay) => pay.clientOrganization.toLowerCase() === org,
-      ),
-    });
+  if (session.accountStatus !== "active" || !session.organizationName) {
+    return NextResponse.json({ assignments: [], payrollRuns: [] });
   }
-
-  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  const org = session.organizationName.toLowerCase();
+  return NextResponse.json({
+    assignments: listAssignments().filter(
+      (asg) => asg.clientOrganization.toLowerCase() === org,
+    ),
+    payrollRuns: listPayrollRuns().filter(
+      (pay) => pay.clientOrganization.toLowerCase() === org,
+    ),
+  });
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage:
@@ -83,27 +84,55 @@ export async function POST(request: NextRequest) {
   }
 
   if (body.kind === "payroll") {
+    try {
+      await hydrateDomainsFromPostgres(
+        body.useAttendanceLedger === true
+          ? ["assignments", "attendance", "leave"]
+          : ["assignments"],
+      );
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
+
+    const snapshot = captureWorkspaceSnapshot(["payrollRuns", "auditLogs"]);
     const result = createPayrollRun(body);
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
-    await syncPayrollToPostgres(result.record);
-    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
+    try {
+      await syncMutationBundleToPostgres({
+        payroll: result.record,
+        auditLogs: getLatestAuditLogs(1),
+      });
+    } catch (error) {
+      restoreWorkspaceSnapshot(snapshot);
+      return databaseErrorResponse(error);
+    }
+
     return NextResponse.json({ payrollRun: result.record }, { status: 201 });
   }
 
+  const snapshot = captureWorkspaceSnapshot(["assignments", "auditLogs"]);
   const result = createAssignment(body);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
-  await syncAssignmentToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
+  try {
+    await syncMutationBundleToPostgres({
+      assignment: result.record,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
+
   return NextResponse.json({ assignment: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage:
@@ -129,16 +158,46 @@ export async function PATCH(request: NextRequest) {
     if (!status || !ALLOWED_PAYROLL_STATUSES.includes(status)) {
       return NextResponse.json({ error: "Invalid payroll status." }, { status: 400 });
     }
+
+    try {
+      await hydrateDomainsFromPostgres([
+        "payroll",
+        "assignments",
+        "notification_prefs",
+      ]);
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
+
+    const snapshot = captureWorkspaceSnapshot([
+      "payrollRuns",
+      "auditLogs",
+      "notifications",
+      "outboxEvents",
+    ]);
     const updated = updatePayrollStatus(id, status);
     if (!updated) {
       return NextResponse.json({ error: "Payroll record not found." }, { status: 404 });
     }
-    await syncPayrollToPostgres(updated);
-    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-    if (status === "Approved") {
-      await syncNotificationsToPostgres(getLatestNotifications(2));
-      await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+
+    try {
+      await syncMutationBundleToPostgres({
+        payroll: updated,
+        auditLogs: getLatestAuditLogs(1),
+        notifications:
+          status === "Verified" || status === "Approved"
+            ? getLatestNotifications(2)
+            : undefined,
+        outboxEvents:
+          status === "Verified" || status === "Approved"
+            ? getLatestOutboxEvents(2)
+            : undefined,
+      });
+    } catch (error) {
+      restoreWorkspaceSnapshot(snapshot);
+      return databaseErrorResponse(error);
     }
+
     return NextResponse.json({ payrollRun: updated });
   }
 
@@ -147,11 +206,28 @@ export async function PATCH(request: NextRequest) {
   if (!status || !ALLOWED_ASSIGNMENT_STATUSES.includes(status)) {
     return NextResponse.json({ error: "Invalid assignment status." }, { status: 400 });
   }
+
+  try {
+    await hydrateDomainsFromPostgres(["assignments"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot(["assignments", "auditLogs"]);
   const updated = updateAssignmentStatus(id, status);
   if (!updated) {
     return NextResponse.json({ error: "Assignment not found." }, { status: 404 });
   }
-  await syncAssignmentToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+
+  try {
+    await syncMutationBundleToPostgres({
+      assignment: updated,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
+
   return NextResponse.json({ assignment: updated });
 }

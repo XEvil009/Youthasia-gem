@@ -1,18 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncEmployerRequirementToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
+  captureWorkspaceSnapshot,
   createEmployerRequirement,
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
   listEmployerRequirements,
+  restoreWorkspaceSnapshot,
   updateEmployerRequirementStatus,
 } from "@/modules/platform/store";
 import type { RequirementReviewStatus } from "@/modules/platform/types";
@@ -24,11 +24,15 @@ const ALLOWED_STATUSES: readonly RequirementReviewStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  try {
+    await hydrateDomainsFromPostgres(["requirements"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const allReqs = listEmployerRequirements();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -50,8 +54,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -62,20 +64,26 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const snapshot = captureWorkspaceSnapshot(["requirements", "auditLogs"]);
   const result = createEmployerRequirement(body);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncEmployerRequirementToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      requirement: result.record,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ requirement: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage: "Only YCS staff or administrators may verify hiring mandates.",
@@ -103,6 +111,18 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["requirements"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot([
+    "requirements",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const updated = updateEmployerRequirementStatus(id, status);
   if (!updated) {
     return NextResponse.json(
@@ -111,10 +131,17 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  await syncEmployerRequirementToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+  try {
+    await syncMutationBundleToPostgres({
+      requirement: updated,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ requirement: updated });
 }

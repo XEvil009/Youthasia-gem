@@ -6,18 +6,18 @@ import {
   resolveRequestSession,
 } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
-  syncTrainingRegistrationToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
+  captureWorkspaceSnapshot,
   createTrainingRegistration,
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
   listTrainingRegistrations,
+  restoreWorkspaceSnapshot,
   updateTrainingRegistrationStatus,
 } from "@/modules/platform/store";
 import type { TrainingRegistrationStatus } from "@/modules/platform/types";
@@ -29,31 +29,33 @@ const ALLOWED_STATUSES: readonly TrainingRegistrationStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  if (!hasAllowedRole(session, ["staff", "admin", "candidate"])) {
+    return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  }
+
+  try {
+    await hydrateDomainsFromPostgres(["training"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const allRegs = listTrainingRegistrations();
   if (hasAllowedRole(session, ["staff", "admin"])) {
     return NextResponse.json({ registrations: allRegs });
   }
 
-  if (session.role === "candidate") {
-    return NextResponse.json({
-      registrations: allRegs.filter(
-        (reg) => reg.learnerEmail.toLowerCase() === session.email,
-      ),
-    });
-  }
-
-  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  return NextResponse.json({
+    registrations: allRegs.filter(
+      (reg) => reg.learnerEmail.toLowerCase() === session.email,
+    ),
+  });
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -98,20 +100,26 @@ export async function POST(request: NextRequest) {
       ? { ...body, learnerEmail: session.email }
       : body;
 
+  const snapshot = captureWorkspaceSnapshot(["trainingRegistrations", "auditLogs"]);
   const result = createTrainingRegistration(payload);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncTrainingRegistrationToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      trainingRegistration: result.record,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ registration: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage:
@@ -139,6 +147,18 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["training", "notification_prefs"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot([
+    "trainingRegistrations",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const updated = updateTrainingRegistrationStatus(id, status);
   if (!updated) {
     return NextResponse.json(
@@ -147,10 +167,17 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  await syncTrainingRegistrationToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+  try {
+    await syncMutationBundleToPostgres({
+      trainingRegistration: updated,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ registration: updated });
 }

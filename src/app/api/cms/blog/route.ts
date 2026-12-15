@@ -5,14 +5,16 @@ import {
   resolveRequestSession,
 } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncBlogArticleToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
+  captureWorkspaceSnapshot,
   createBlogArticle,
   getLatestAuditLogs,
   listBlogArticles,
+  restoreWorkspaceSnapshot,
   updateBlogArticleStatus,
 } from "@/modules/platform/store";
 import type { BlogArticleStatus } from "@/modules/platform/types";
@@ -25,7 +27,11 @@ const ALLOWED_BLOG_STATUSES: readonly BlogArticleStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
+  try {
+    await hydrateDomainsFromPostgres(["blog"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const session = await resolveRequestSession(request);
   const canViewAll =
@@ -40,8 +46,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage: "Only YCS staff or administrators may author articles.",
@@ -56,6 +60,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["blog"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot(["blogArticles", "auditLogs"]);
   const result = createBlogArticle({
     ...body,
     authorName:
@@ -67,15 +78,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncBlogArticleToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      blogArticle: result.record,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ article: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage: "Only YCS staff or administrators may update article status.",
@@ -101,6 +117,13 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["blog"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot(["blogArticles", "auditLogs"]);
   const updated = updateBlogArticleStatus(
     id,
     status,
@@ -110,8 +133,15 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: "Article not found." }, { status: 404 });
   }
 
-  await syncBlogArticleToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      blogArticle: updated,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ article: updated });
 }

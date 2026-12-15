@@ -1,15 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAttendanceToPostgres,
-  syncAuditLogsToPostgres,
-  syncLeaveRequestToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  isDatabasePersistenceError,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
+  captureWorkspaceSnapshot,
   createLeaveRequest,
   getLatestAttendanceRecords,
   getLatestAuditLogs,
@@ -21,6 +20,7 @@ import {
   listLeaveRequests,
   listWorkerPayslipsForEmail,
   recordAttendanceEntry,
+  restoreWorkspaceSnapshot,
   summarizeAssignmentAttendance,
   updateAttendanceEntryStatus,
   updateLeaveRequestStatus,
@@ -47,11 +47,22 @@ const ALLOWED_LEAVE_STATUSES: readonly LeaveRequestStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  const isStaffOrAdmin = hasAllowedRole(session, ["staff", "admin"]);
+  const isEmployer = session.role === "employer";
+
+  try {
+    await hydrateDomainsFromPostgres(
+      isStaffOrAdmin || isEmployer
+        ? ["assignments", "attendance", "leave"]
+        : ["assignments", "attendance", "leave", "payroll"],
+    );
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const periodLabel =
     request.nextUrl.searchParams.get("periodLabel")?.trim() || "December 2026";
@@ -61,7 +72,7 @@ export async function GET(request: NextRequest) {
       ? Math.round(payableRaw)
       : 26;
 
-  if (hasAllowedRole(session, ["staff", "admin"])) {
+  if (isStaffOrAdmin) {
     return NextResponse.json({
       attendanceRecords: listAttendanceRecords(),
       leaveRequests: listLeaveRequests(),
@@ -69,7 +80,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (session.role === "employer") {
+  if (isEmployer) {
     if (session.accountStatus !== "active" || !session.organizationName) {
       return NextResponse.json({
         attendanceRecords: [],
@@ -114,8 +125,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -133,6 +142,12 @@ export async function POST(request: NextRequest) {
         { error: "Employers review team leave rather than submitting personal leave." },
         { status: 403 },
       );
+    }
+
+    try {
+      await hydrateDomainsFromPostgres(["assignments"]);
+    } catch (error) {
+      return databaseErrorResponse(error);
     }
 
     const assignmentId =
@@ -155,6 +170,12 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const snapshot = captureWorkspaceSnapshot([
+      "leaveRequests",
+      "auditLogs",
+      "notifications",
+      "outboxEvents",
+    ]);
     const result = createLeaveRequest({
       assignmentId: assignment.id,
       requesterEmail: isStaffOrAdmin
@@ -171,10 +192,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
 
-    await syncLeaveRequestToPostgres(result.record);
-    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-    await syncNotificationsToPostgres(getLatestNotifications(2));
-    await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+    try {
+      await syncMutationBundleToPostgres({
+        leaveRequest: result.record,
+        auditLogs: getLatestAuditLogs(1),
+        notifications: getLatestNotifications(2),
+        outboxEvents: getLatestOutboxEvents(2),
+      });
+    } catch (error) {
+      restoreWorkspaceSnapshot(snapshot);
+      return databaseErrorResponse(error);
+    }
 
     return NextResponse.json({ leaveRequest: result.record }, { status: 201 });
   }
@@ -186,6 +214,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["assignments"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot(["attendanceRecords", "auditLogs"]);
   const result = recordAttendanceEntry({
     assignmentId: body.assignmentId,
     workDate: body.workDate,
@@ -199,15 +234,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncAttendanceToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      attendance: result.record,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ attendanceRecord: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -231,6 +271,17 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Invalid leave status." }, { status: 400 });
     }
 
+    try {
+      await hydrateDomainsFromPostgres([
+        "leave",
+        "payroll",
+        "attendance",
+        "notification_prefs",
+      ]);
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
+
     const existing = listLeaveRequests().find((item) => item.id === id);
     if (!existing) {
       return NextResponse.json({ error: "Leave request not found." }, { status: 404 });
@@ -248,39 +299,57 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
+    const snapshot = captureWorkspaceSnapshot([
+      "leaveRequests",
+      "attendanceRecords",
+      "auditLogs",
+      "notifications",
+      "outboxEvents",
+    ]);
     const updated = updateLeaveRequestStatus(id, status, session.fullName);
     if (!updated) {
       return NextResponse.json({ error: "Leave request not found." }, { status: 404 });
     }
 
-    await syncLeaveRequestToPostgres(updated);
-    if (status === "Approved") {
-      const [latestAttendance] = getLatestAttendanceRecords(1);
-      if (latestAttendance) {
-        await syncAttendanceToPostgres(latestAttendance);
-      }
+    const [latestAttendance] =
+      status === "Approved" ? getLatestAttendanceRecords(1) : [undefined];
+
+    try {
+      await syncMutationBundleToPostgres({
+        leaveRequest: updated,
+        attendance: latestAttendance ?? null,
+        auditLogs: getLatestAuditLogs(1),
+        notifications: getLatestNotifications(2),
+        outboxEvents: getLatestOutboxEvents(2),
+      });
+    } catch (error) {
+      restoreWorkspaceSnapshot(snapshot);
+      return databaseErrorResponse(error);
     }
-    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-    await syncNotificationsToPostgres(getLatestNotifications(2));
-    await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
 
     if (isStaffOrAdmin && (updated.status === "Approved" || updated.status === "Rejected")) {
-      await dispatchTransactionalEmail({
-        recipientEmail: updated.requesterEmail,
-        eventType: "LEAVE_REVIEWED",
-        category: "HR",
-        targetRef: updated.referenceCode,
-        recipientScope: updated.requesterEmail,
-        outboxSummary: `Dispatched leave ${updated.status} email for ${updated.referenceCode}.`,
-        template: {
-          kind: "leave_reviewed",
-          recipientName: updated.workerName,
-          referenceCode: updated.referenceCode,
-          leaveType: updated.leaveType,
-          status: updated.status,
-        },
-        updateExistingOutboxByTargetRef: true,
-      });
+      try {
+        await dispatchTransactionalEmail({
+          recipientEmail: updated.requesterEmail,
+          eventType: "LEAVE_REVIEWED",
+          category: "HR",
+          targetRef: updated.referenceCode,
+          recipientScope: updated.requesterEmail,
+          outboxSummary: `Dispatched leave ${updated.status} email for ${updated.referenceCode}.`,
+          template: {
+            kind: "leave_reviewed",
+            recipientName: updated.workerName,
+            referenceCode: updated.referenceCode,
+            leaveType: updated.leaveType,
+            status: updated.status,
+          },
+          updateExistingOutboxByTargetRef: true,
+        });
+      } catch (err) {
+        if (!isDatabasePersistenceError(err)) {
+          // Best-effort email outbox update after leave commit
+        }
+      }
     }
     return NextResponse.json({ leaveRequest: updated });
   }
@@ -298,13 +367,27 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: "Invalid attendance status." }, { status: 400 });
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["attendance"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot(["attendanceRecords", "auditLogs"]);
   const updated = updateAttendanceEntryStatus(id, status, session.fullName);
   if (!updated) {
     return NextResponse.json({ error: "Attendance record not found." }, { status: 404 });
   }
 
-  await syncAttendanceToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      attendance: updated,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ attendanceRecord: updated });
 }

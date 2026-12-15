@@ -1,22 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncEnquiryToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  isDatabasePersistenceError,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
   dispatchTransactionalEmail,
   resolveEmailLocale,
 } from "@/lib/notifications/resend-mailer";
 import {
+  captureWorkspaceSnapshot,
   createEnquiry,
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
   listEnquiries,
+  restoreWorkspaceSnapshot,
   updateEnquiryStatus,
 } from "@/modules/platform/store";
 import type { EnquiryStatus } from "@/modules/platform/types";
@@ -28,8 +29,6 @@ const ALLOWED_STATUSES: readonly EnquiryStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage:
@@ -37,12 +36,16 @@ export async function GET(request: NextRequest) {
   });
   if (!auth.ok) return auth.response;
 
+  try {
+    await hydrateDomainsFromPostgres(["enquiries"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   return NextResponse.json({ enquiries: listEnquiries() });
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -53,39 +56,56 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const snapshot = captureWorkspaceSnapshot([
+    "enquiries",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const result = createEnquiry(body);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncEnquiryToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+  try {
+    await syncMutationBundleToPostgres({
+      enquiry: result.record,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
-  await dispatchTransactionalEmail({
-    recipientEmail: result.record.email,
-    eventType: "ENQUIRY_CONFIRMATION",
-    category: "SUPPORT",
-    targetRef: result.record.referenceCode,
-    recipientScope: result.record.email,
-    outboxSummary: `Sent enquiry confirmation for ${result.record.referenceCode}.`,
-    locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
-    template: {
-      kind: "enquiry_confirmation",
-      recipientName: result.record.name,
-      referenceCode: result.record.referenceCode,
-      category: result.record.category,
-    },
-    updateExistingOutboxByTargetRef: true,
-  });
+  try {
+    await dispatchTransactionalEmail({
+      recipientEmail: result.record.email,
+      eventType: "ENQUIRY_CONFIRMATION",
+      category: "SUPPORT",
+      targetRef: result.record.referenceCode,
+      recipientScope: result.record.email,
+      outboxSummary: `Sent enquiry confirmation for ${result.record.referenceCode}.`,
+      locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
+      template: {
+        kind: "enquiry_confirmation",
+        recipientName: result.record.name,
+        referenceCode: result.record.referenceCode,
+        category: result.record.category,
+      },
+      updateExistingOutboxByTargetRef: true,
+    });
+  } catch (err) {
+    if (!isDatabasePersistenceError(err)) {
+      // Email delivery status outbox update is best-effort after enquiry commit
+    }
+  }
 
   return NextResponse.json({ enquiry: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage:
@@ -113,37 +133,62 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["enquiries"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   const existing = listEnquiries().find((item) => item.id === id);
   const previousStatus = existing?.status;
 
+  const snapshot = captureWorkspaceSnapshot([
+    "enquiries",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const updated = updateEnquiryStatus(id, status);
   if (!updated) {
     return NextResponse.json({ error: "Enquiry not found." }, { status: 404 });
   }
 
-  await syncEnquiryToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+  try {
+    await syncMutationBundleToPostgres({
+      enquiry: updated,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   if (previousStatus !== status && (status === "In Review" || status === "Responded")) {
-    await dispatchTransactionalEmail({
-      recipientEmail: updated.email,
-      eventType: "ENQUIRY_STATUS_UPDATED",
-      category: "SUPPORT",
-      targetRef: updated.referenceCode,
-      recipientScope: updated.email,
-      outboxSummary: `Sent enquiry status (${status}) email for ${updated.referenceCode}.`,
-      locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
-      template: {
-        kind: "enquiry_status_updated",
-        recipientName: updated.name,
-        referenceCode: updated.referenceCode,
-        category: updated.category,
-        status: updated.status,
-      },
-      updateExistingOutboxByTargetRef: true,
-    });
+    try {
+      await dispatchTransactionalEmail({
+        recipientEmail: updated.email,
+        eventType: "ENQUIRY_STATUS_UPDATED",
+        category: "SUPPORT",
+        targetRef: updated.referenceCode,
+        recipientScope: updated.email,
+        outboxSummary: `Sent enquiry status (${status}) email for ${updated.referenceCode}.`,
+        locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
+        template: {
+          kind: "enquiry_status_updated",
+          recipientName: updated.name,
+          referenceCode: updated.referenceCode,
+          category: updated.category,
+          status: updated.status,
+        },
+        updateExistingOutboxByTargetRef: true,
+      });
+    } catch (err) {
+      if (!isDatabasePersistenceError(err)) {
+        // Best-effort outbox email update after enquiry status commit
+      }
+    }
   }
 
   return NextResponse.json({ enquiry: updated });

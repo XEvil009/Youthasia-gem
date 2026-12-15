@@ -1,14 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncPartnerToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
+  captureWorkspaceSnapshot,
   createPartnerReferral,
   getLatestAuditLogs,
   listPartners,
+  restoreWorkspaceSnapshot,
   updatePartnerStatus,
 } from "@/modules/platform/store";
 import type { PartnerStatus } from "@/modules/platform/types";
@@ -20,8 +22,6 @@ const ALLOWED_STATUSES: readonly PartnerStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage:
@@ -29,12 +29,16 @@ export async function GET(request: NextRequest) {
   });
   if (!auth.ok) return auth.response;
 
+  try {
+    await hydrateDomainsFromPostgres(["partners"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   return NextResponse.json({ partners: listPartners() });
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage: "Only YCS staff or administrators may log partner referrals.",
@@ -48,20 +52,26 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  const snapshot = captureWorkspaceSnapshot(["partners", "auditLogs"]);
   const result = createPartnerReferral(body);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncPartnerToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      partner: result.record,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ partner: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage: "Only YCS staff or administrators may update partner status.",
@@ -85,13 +95,27 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["partners"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot(["partners", "auditLogs"]);
   const updated = updatePartnerStatus(id, status);
   if (!updated) {
     return NextResponse.json({ error: "Partner record not found." }, { status: 404 });
   }
 
-  await syncPartnerToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      partner: updated,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ partner: updated });
 }

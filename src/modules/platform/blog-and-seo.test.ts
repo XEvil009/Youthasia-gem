@@ -100,8 +100,8 @@ describe("Technical SEO, Sitemap, Robots & JSON-LD guards", () => {
     expect(serialized).toContain("\\u003c/script\\u003e");
   });
 
-  it("excludes private portal, auth, API, and unpublished pages from sitemap and robots", () => {
-    const entries = sitemap();
+  it("excludes private portal, auth, API, and unpublished pages from sitemap and robots", async () => {
+    const entries = await sitemap();
     const urls = entries.map((entry) => entry.url);
 
     expect(urls.some((u) => u.endsWith("/about"))).toBe(true);

@@ -5,6 +5,7 @@ import { ArrowRightIcon } from "@/components/icons";
 import { JsonLd } from "@/components/seo/json-ld";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
 import { buildBlogPostingSchema } from "@/lib/seo/structured-data";
 import { getBlogArticleBySlug } from "@/modules/platform/store";
 
@@ -16,6 +17,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
+  await hydrateDomainsFromPostgres(["blog"]);
   const article = getBlogArticleBySlug(slug, { includeUnpublished: false });
   if (!article) {
     return { title: "Article Not Found" };
@@ -44,6 +46,7 @@ export default async function BlogArticlePage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  await hydrateDomainsFromPostgres(["blog"]);
   const article = getBlogArticleBySlug(slug, { includeUnpublished: false });
 
   if (!article) {

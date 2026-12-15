@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractClientIpKey, loginWithCredentials } from "@/lib/auth/session-auth";
-import { syncAuditLogsToPostgres } from "@/lib/database/ycs-repository";
+import {
+  databaseErrorResponse,
+  isDatabasePersistenceError,
+  syncAuditLogsToPostgres,
+} from "@/lib/database/ycs-repository";
 import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
 
 export async function POST(request: NextRequest) {
@@ -11,10 +15,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const result = await loginWithCredentials({
-    ...body,
-    clientIpKey: extractClientIpKey(request),
-  });
+  let result: Awaited<ReturnType<typeof loginWithCredentials>>;
+  try {
+    result = await loginWithCredentials({
+      ...body,
+      clientIpKey: extractClientIpKey(request),
+    });
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
+    }
+    throw error;
+  }
   if (!result.ok) {
     return NextResponse.json(
       {
@@ -37,7 +49,11 @@ export async function POST(request: NextRequest) {
     result.user.id,
     `Authenticated ${result.user.role} session opened for ${result.user.email}.`,
   );
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({
     user: result.user,

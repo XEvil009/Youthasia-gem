@@ -5,16 +5,18 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncNotificationPrefsToPostgres,
-  syncNotificationsToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
+  captureWorkspaceSnapshot,
   getNotificationPreferences,
   listOutboxEvents,
   listScopedNotifications,
   markAllNotificationsRead,
   markNotificationRead,
+  restoreWorkspaceSnapshot,
   updateNotificationPreferences,
 } from "@/modules/platform/store";
 import type { SearchSessionScope } from "@/modules/platform/types";
@@ -31,18 +33,28 @@ function toSessionScope(session: SessionPayload): SearchSessionScope {
 }
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  const isPrivileged = hasAllowedRole(session, ["staff", "admin"]);
+
+  try {
+    await hydrateDomainsFromPostgres(
+      isPrivileged
+        ? ["notifications", "notification_prefs", "outbox"]
+        : ["notifications", "notification_prefs"],
+    );
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const scope = toSessionScope(session);
   const notifications = listScopedNotifications(scope);
   const unreadCount = notifications.filter((item) => !item.isRead).length;
   const preferences = getNotificationPreferences(session.email);
 
-  if (hasAllowedRole(session, ["staff", "admin"])) {
+  if (isPrivileged) {
     return NextResponse.json({
       notifications,
       unreadCount,
@@ -59,8 +71,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -91,6 +101,14 @@ export async function PATCH(request: NextRequest) {
         { status: 400 },
       );
     }
+
+    try {
+      await hydrateDomainsFromPostgres(["notifications"]);
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
+
+    const snapshot = captureWorkspaceSnapshot(["notifications"]);
     const updated = markNotificationRead(scope, id);
     if (!updated) {
       return NextResponse.json(
@@ -98,7 +116,14 @@ export async function PATCH(request: NextRequest) {
         { status: 404 },
       );
     }
-    await syncNotificationsToPostgres([updated]);
+
+    try {
+      await syncMutationBundleToPostgres({ notifications: [updated] });
+    } catch (error) {
+      restoreWorkspaceSnapshot(snapshot);
+      return databaseErrorResponse(error);
+    }
+
     const notifications = listScopedNotifications(scope);
     return NextResponse.json({
       notification: updated,
@@ -107,8 +132,24 @@ export async function PATCH(request: NextRequest) {
   }
 
   if (body.action === "mark_all_read") {
+    try {
+      await hydrateDomainsFromPostgres(["notifications"]);
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
+
+    const snapshot = captureWorkspaceSnapshot(["notifications"]);
     const updatedCount = markAllNotificationsRead(scope);
-    await syncNotificationsToPostgres(listScopedNotifications(scope));
+
+    try {
+      await syncMutationBundleToPostgres({
+        notifications: listScopedNotifications(scope),
+      });
+    } catch (error) {
+      restoreWorkspaceSnapshot(snapshot);
+      return databaseErrorResponse(error);
+    }
+
     return NextResponse.json({
       updatedCount,
       unreadCount: 0,
@@ -116,9 +157,23 @@ export async function PATCH(request: NextRequest) {
   }
 
   if (body.action === "update_preferences") {
+    try {
+      await hydrateDomainsFromPostgres(["notification_prefs"]);
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
+
+    const snapshot = captureWorkspaceSnapshot(["notificationPrefs"]);
     const prefsInput = body.preferences && typeof body.preferences === "object" ? body.preferences : {};
     const preferences = updateNotificationPreferences(session.email, prefsInput);
-    await syncNotificationPrefsToPostgres(preferences);
+
+    try {
+      await syncMutationBundleToPostgres({ notificationPrefs: preferences });
+    } catch (error) {
+      restoreWorkspaceSnapshot(snapshot);
+      return databaseErrorResponse(error);
+    }
+
     return NextResponse.json({ preferences });
   }
 

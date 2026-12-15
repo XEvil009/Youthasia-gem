@@ -1,20 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncInvoiceToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  isDatabasePersistenceError,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import {
+  captureWorkspaceSnapshot,
   createInvoice,
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
   listEmployerRequirements,
   listInvoices,
+  restoreWorkspaceSnapshot,
   updateInvoice,
 } from "@/modules/platform/store";
 import type { InvoiceStatus } from "@/modules/platform/types";
@@ -27,11 +28,15 @@ const ALLOWED_STATUSES: readonly InvoiceStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  try {
+    await hydrateDomainsFromPostgres(["invoices"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const allInvoices = listInvoices();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -54,8 +59,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage: "Only YCS staff or administrators may issue client invoices.",
@@ -69,15 +72,34 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["invoices", "requirements"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot([
+    "invoices",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const result = createInvoice(body);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncInvoiceToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+  try {
+    await syncMutationBundleToPostgres({
+      invoice: result.record,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   const orgContact = listEmployerRequirements().find(
     (req) =>
@@ -86,30 +108,34 @@ export async function POST(request: NextRequest) {
   )?.contactEmail;
 
   if (orgContact) {
-    await dispatchTransactionalEmail({
-      recipientEmail: orgContact,
-      eventType: "INVOICE_ISSUED",
-      category: "PAYROLL_FINANCE",
-      targetRef: result.record.invoiceNumber,
-      recipientScope: result.record.clientOrganization,
-      outboxSummary: `Sent GST invoice notice for ${result.record.invoiceNumber}.`,
-      template: {
-        kind: "invoice_issued",
-        organizationName: result.record.clientOrganization,
-        invoiceNumber: result.record.invoiceNumber,
-        totalInr: result.record.totalInr,
-        dueDate: result.record.dueDate,
-      },
-      updateExistingOutboxByTargetRef: true,
-    });
+    try {
+      await dispatchTransactionalEmail({
+        recipientEmail: orgContact,
+        eventType: "INVOICE_ISSUED",
+        category: "PAYROLL_FINANCE",
+        targetRef: result.record.invoiceNumber,
+        recipientScope: result.record.clientOrganization,
+        outboxSummary: `Sent GST invoice notice for ${result.record.invoiceNumber}.`,
+        template: {
+          kind: "invoice_issued",
+          organizationName: result.record.clientOrganization,
+          invoiceNumber: result.record.invoiceNumber,
+          totalInr: result.record.totalInr,
+          dueDate: result.record.dueDate,
+        },
+        updateExistingOutboxByTargetRef: true,
+      });
+    } catch (err) {
+      if (!isDatabasePersistenceError(err)) {
+        // Best-effort outbox email update after invoice creation commit
+      }
+    }
   }
 
   return NextResponse.json({ invoice: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage: "Only YCS staff or administrators may reconcile invoices.",
@@ -140,15 +166,34 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["invoices", "notification_prefs"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot([
+    "invoices",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const updated = updateInvoice(id, { status, paymentReference });
   if (!updated) {
     return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
   }
 
-  await syncInvoiceToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+  try {
+    await syncMutationBundleToPostgres({
+      invoice: updated,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ invoice: updated });
 }

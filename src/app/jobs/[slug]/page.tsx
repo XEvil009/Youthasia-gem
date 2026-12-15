@@ -6,6 +6,7 @@ import { JobSingleLocationMap } from "@/components/maps/job-single-location-map"
 import { JsonLd } from "@/components/seo/json-ld";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
 import { buildJobPostingSchema } from "@/lib/seo/structured-data";
 import { formatJobCompensation } from "@/modules/platform/salary";
 import { listJobs } from "@/modules/platform/store";
@@ -18,6 +19,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
+  await hydrateDomainsFromPostgres(["jobs"]);
   const job = listJobs().find(
     (item) => item.slug === slug && item.status === "Published",
   );
@@ -41,6 +43,7 @@ export default async function JobDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  await hydrateDomainsFromPostgres(["jobs"]);
   const job = listJobs().find(
     (item) => item.slug === slug && item.status === "Published",
   );

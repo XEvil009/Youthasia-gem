@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { BlogDirectory } from "@/components/blog-directory";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
 import { listBlogArticles } from "@/modules/platform/store";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +14,8 @@ export const metadata: Metadata = {
   alternates: { canonical: "/blog" },
 };
 
-export default function BlogIndexPage() {
+export default async function BlogIndexPage() {
+  await hydrateDomainsFromPostgres(["blog"]);
   const publishedArticles = listBlogArticles({ includeUnpublished: false });
 
   return (

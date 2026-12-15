@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { acceptStaffInvitation, extractClientIpKey } from "@/lib/auth/session-auth";
-import { syncAuditLogsToPostgres } from "@/lib/database/ycs-repository";
+import {
+  databaseErrorResponse,
+  isDatabasePersistenceError,
+  syncAuditLogsToPostgres,
+} from "@/lib/database/ycs-repository";
 import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
 
 export async function POST(request: NextRequest) {
@@ -15,10 +19,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const result = await acceptStaffInvitation({
-    ...body,
-    clientIpKey: extractClientIpKey(request),
-  });
+  let result: Awaited<ReturnType<typeof acceptStaffInvitation>>;
+  try {
+    result = await acceptStaffInvitation({
+      ...body,
+      clientIpKey: extractClientIpKey(request),
+    });
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
+    }
+    throw error;
+  }
   if (!result.ok) {
     return NextResponse.json(
       { error: result.error },
@@ -37,7 +49,11 @@ export async function POST(request: NextRequest) {
     result.user.id,
     `Staff coordinator onboarding completed for ${result.user.email}.`,
   );
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json(
     {

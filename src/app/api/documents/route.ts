@@ -5,10 +5,9 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
-  deleteDocumentFromPostgres,
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncDocumentMetadataToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
   createPrivateSignedDownloadUrl,
@@ -17,11 +16,13 @@ import {
   validateUploadedDocument,
 } from "@/lib/storage/private-documents";
 import {
+  captureWorkspaceSnapshot,
   createDocumentRecord,
   deleteDocumentRecord,
   getLatestAuditLogs,
   getScopedDocumentById,
   listScopedDocuments,
+  restoreWorkspaceSnapshot,
 } from "@/modules/platform/store";
 import type { DocumentCategory, SearchSessionScope } from "@/modules/platform/types";
 
@@ -43,11 +44,17 @@ function toSessionScope(session: SessionPayload): SearchSessionScope {
 }
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  try {
+    await hydrateDomainsFromPostgres(
+      session.role === "employer" ? ["documents", "applications"] : ["documents"],
+    );
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const scope = toSessionScope(session);
   const signedId = request.nextUrl.searchParams.get("signedId")?.trim() ?? "";
@@ -82,8 +89,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -184,6 +189,7 @@ export async function POST(request: NextRequest) {
       ? "Employer Portal"
       : "Candidate Portal";
 
+  const snapshot = captureWorkspaceSnapshot(["documents", "auditLogs"]);
   const doc = createDocumentRecord({
     bucket,
     objectKey: stored.objectKey,
@@ -200,15 +206,20 @@ export async function POST(request: NextRequest) {
     actorRoleLabel,
   });
 
-  await syncDocumentMetadataToPostgres(doc);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      document: doc,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ document: doc }, { status: 201 });
 }
 
 export async function DELETE(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -228,6 +239,13 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: "Valid document id is required." }, { status: 400 });
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["documents"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot(["documents", "auditLogs"]);
   const result = deleteDocumentRecord(toSessionScope(session), docId);
   if (!result.deleted) {
     return NextResponse.json(
@@ -236,8 +254,15 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  await deleteDocumentFromPostgres(docId);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      deleteDocumentId: docId,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ deleted: true, id: docId });
 }

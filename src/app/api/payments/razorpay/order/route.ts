@@ -5,16 +5,18 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncPaymentEventToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import { createRazorpayGatewayOrder } from "@/lib/payments/razorpay";
 import {
+  captureWorkspaceSnapshot,
   createPaymentOrderForInvoice,
   getInvoiceById,
   getLatestAuditLogs,
   listScopedPaymentOrders,
+  restoreWorkspaceSnapshot,
 } from "@/modules/platform/store";
 import type { SearchSessionScope } from "@/modules/platform/types";
 
@@ -30,8 +32,6 @@ function toSessionScope(session: SessionPayload): SearchSessionScope {
 }
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -40,13 +40,17 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Forbidden." }, { status: 403 });
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["payment_orders"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   const orders = listScopedPaymentOrders(toSessionScope(session));
   return NextResponse.json({ paymentOrders: orders });
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -77,6 +81,12 @@ export async function POST(request: NextRequest) {
   const invoiceId = typeof body.invoiceId === "string" ? body.invoiceId.trim() : "";
   if (!invoiceId) {
     return NextResponse.json({ error: "Valid invoiceId is required." }, { status: 400 });
+  }
+
+  try {
+    await hydrateDomainsFromPostgres(["invoices"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
   }
 
   const invoice = getInvoiceById(invoiceId);
@@ -116,6 +126,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: gatewayResult.error }, { status: 502 });
   }
 
+  const snapshot = captureWorkspaceSnapshot(["paymentOrders", "auditLogs"]);
   const order = createPaymentOrderForInvoice({
     invoice,
     razorpayOrderId: gatewayResult.razorpayOrderId,
@@ -124,8 +135,16 @@ export async function POST(request: NextRequest) {
     mode: gatewayResult.mode,
   });
 
-  await syncPaymentEventToPostgres(order, invoice);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      invoice,
+      paymentOrder: order,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json(
     {

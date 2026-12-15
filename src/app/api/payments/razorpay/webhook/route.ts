@@ -1,24 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
-  syncPaymentEventToPostgres,
+  databaseErrorResponse,
+  isDatabaseConfigured,
+  isDatabasePersistenceError,
+  reconcileRazorpayWebhookInPostgres,
 } from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import { verifyRazorpayWebhookSignature } from "@/lib/payments/razorpay";
 import {
-  getLatestAuditLogs,
-  getLatestNotifications,
-  getLatestOutboxEvents,
+  hydrateWorkspaceSnapshot,
   listEmployerRequirements,
   reconcileRazorpayWebhook,
 } from "@/modules/platform/store";
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   let rawBody = "";
   try {
     rawBody = await request.text();
@@ -80,6 +75,81 @@ export async function POST(request: NextRequest) {
     request.headers.get("x-razorpay-event-id")?.trim() ||
     `${eventType}:${razorpayOrderId}:${razorpayPaymentId || "none"}`;
 
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  if (dbConfigured) {
+    let dbResult: Awaited<ReturnType<typeof reconcileRazorpayWebhookInPostgres>>;
+    try {
+      dbResult = await reconcileRazorpayWebhookInPostgres({
+        eventType,
+        webhookEventId,
+        razorpayOrderId,
+        razorpayPaymentId,
+        amountPaise,
+      });
+    } catch (error) {
+      return databaseErrorResponse(
+        error,
+        "Database write failed during Razorpay webhook reconciliation.",
+      );
+    }
+
+    if (!dbResult) {
+      return NextResponse.json(
+        { error: "Database connection unavailable for webhook reconciliation.", retryable: true },
+        { status: 503 },
+      );
+    }
+
+    if (!dbResult.ok) {
+      return NextResponse.json({ error: dbResult.error }, { status: dbResult.status });
+    }
+
+    if (
+      !dbResult.idempotentDuplicate &&
+      dbResult.invoice?.status === "Paid" &&
+      dbResult.clientContactEmail
+    ) {
+      try {
+        await dispatchTransactionalEmail({
+          recipientEmail: dbResult.clientContactEmail,
+          eventType: "INVOICE_PAID_WEBHOOK",
+          category: "PAYROLL_FINANCE",
+          targetRef: dbResult.invoice.invoiceNumber,
+          recipientScope: dbResult.invoice.clientOrganization,
+          outboxSummary: `Sent payment receipt email for ${dbResult.invoice.invoiceNumber}.`,
+          template: {
+            kind: "invoice_paid",
+            organizationName: dbResult.invoice.clientOrganization,
+            invoiceNumber: dbResult.invoice.invoiceNumber,
+            totalInr: dbResult.invoice.totalInr,
+            paymentReference: dbResult.invoice.paymentReference,
+          },
+          updateExistingOutboxByTargetRef: true,
+        });
+      } catch (err) {
+        if (!isDatabasePersistenceError(err)) {
+          // Email receipt outbox update is best-effort after durable payment COMMIT
+        }
+      }
+    }
+
+    return NextResponse.json(
+      {
+        received: true,
+        idempotentDuplicate: dbResult.idempotentDuplicate,
+        invoiceStatus: dbResult.invoice?.status ?? null,
+      },
+      { status: 200 },
+    );
+  }
+
+  // Offline / preview mode fallback (no Postgres configured)
   const result = reconcileRazorpayWebhook({
     eventType,
     webhookEventId,
@@ -93,11 +163,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (result.paymentOrder && result.invoice) {
-    await syncPaymentEventToPostgres(result.paymentOrder, result.invoice);
-    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-    await syncNotificationsToPostgres(getLatestNotifications(4));
-    await syncOutboxEventsToPostgres(getLatestOutboxEvents(4));
-
+    hydrateWorkspaceSnapshot({});
     if (!result.idempotentDuplicate && result.invoice.status === "Paid") {
       const orgContact = listEmployerRequirements().find(
         (req) =>

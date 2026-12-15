@@ -1,18 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
-  hydrateStoreFromPostgres,
-  syncAuditLogsToPostgres,
-  syncNotificationsToPostgres,
-  syncOutboxEventsToPostgres,
-  syncSupportTicketToPostgres,
+  databaseErrorResponse,
+  hydrateDomainsFromPostgres,
+  syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
+  captureWorkspaceSnapshot,
   createSupportTicket,
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
   listSupportTickets,
+  restoreWorkspaceSnapshot,
   updateSupportTicket,
 } from "@/modules/platform/store";
 import type { SupportTicketStatus } from "@/modules/platform/types";
@@ -24,11 +24,15 @@ const ALLOWED_STATUSES: readonly SupportTicketStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
+
+  try {
+    await hydrateDomainsFromPostgres(["support"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   const allTickets = listSupportTickets();
   if (hasAllowedRole(session, ["staff", "admin"])) {
@@ -43,8 +47,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
@@ -63,6 +65,7 @@ export async function POST(request: NextRequest) {
         ? "Staff"
         : "Candidate";
 
+  const snapshot = captureWorkspaceSnapshot(["supportTickets", "auditLogs"]);
   const result = createSupportTicket({
     ...body,
     requesterEmail: session.email,
@@ -76,15 +79,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  await syncSupportTicketToPostgres(result.record);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncMutationBundleToPostgres({
+      supportTicket: result.record,
+      auditLogs: getLatestAuditLogs(1),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ ticket: result.record }, { status: 201 });
 }
 
 export async function PATCH(request: NextRequest) {
-  await hydrateStoreFromPostgres();
-
   const auth = await requireVerifiedSession(request, {
     allowedRoles: ["staff", "admin"],
     roleErrorMessage:
@@ -116,15 +124,34 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  try {
+    await hydrateDomainsFromPostgres(["support", "notification_prefs"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  const snapshot = captureWorkspaceSnapshot([
+    "supportTickets",
+    "auditLogs",
+    "notifications",
+    "outboxEvents",
+  ]);
   const updated = updateSupportTicket(id, { status, staffReply });
   if (!updated) {
     return NextResponse.json({ error: "Support ticket not found." }, { status: 404 });
   }
 
-  await syncSupportTicketToPostgres(updated);
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
-  await syncNotificationsToPostgres(getLatestNotifications(2));
-  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+  try {
+    await syncMutationBundleToPostgres({
+      supportTicket: updated,
+      auditLogs: getLatestAuditLogs(1),
+      notifications: getLatestNotifications(2),
+      outboxEvents: getLatestOutboxEvents(2),
+    });
+  } catch (error) {
+    restoreWorkspaceSnapshot(snapshot);
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({ ticket: updated });
 }

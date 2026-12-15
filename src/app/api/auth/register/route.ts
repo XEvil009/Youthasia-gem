@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractClientIpKey, registerPublicAccount } from "@/lib/auth/session-auth";
-import { syncAuditLogsToPostgres } from "@/lib/database/ycs-repository";
+import {
+  databaseErrorResponse,
+  isDatabasePersistenceError,
+  syncAuditLogsToPostgres,
+} from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
 
@@ -24,10 +28,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const result = await registerPublicAccount({
-    ...body,
-    clientIpKey: extractClientIpKey(request),
-  });
+  let result: Awaited<ReturnType<typeof registerPublicAccount>>;
+  try {
+    result = await registerPublicAccount({
+      ...body,
+      clientIpKey: extractClientIpKey(request),
+    });
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
+    }
+    throw error;
+  }
   if (!result.ok) {
     return NextResponse.json(
       { error: result.error },
@@ -46,22 +58,33 @@ export async function POST(request: NextRequest) {
     result.user.id,
     `Registered ${result.user.role} account for ${result.user.email} (${result.user.accountStatus}).`,
   );
-  await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  try {
+    await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   if (result.otpForMailerOnly) {
-    await dispatchTransactionalEmail({
-      recipientEmail: result.user.email,
-      eventType: "ACCOUNT_VERIFICATION_CODE",
-      category: "SECURITY",
-      targetRef: result.user.id,
-      recipientScope: result.user.email,
-      outboxSummary: `Dispatched verification code notice for ${result.user.email}.`,
-      template: {
-        kind: "account_verification",
-        recipientName: result.user.fullName,
-        verificationCode: result.otpForMailerOnly,
-      },
-    });
+    try {
+      await dispatchTransactionalEmail({
+        recipientEmail: result.user.email,
+        eventType: "ACCOUNT_VERIFICATION_CODE",
+        category: "SECURITY",
+        targetRef: result.user.id,
+        recipientScope: result.user.email,
+        outboxSummary: `Dispatched verification code notice for ${result.user.email}.`,
+        template: {
+          kind: "account_verification",
+          recipientName: result.user.fullName,
+          verificationCode: result.otpForMailerOnly,
+        },
+      });
+    } catch (error) {
+      if (isDatabasePersistenceError(error)) {
+        return databaseErrorResponse(error);
+      }
+      throw error;
+    }
   }
 
   return NextResponse.json(

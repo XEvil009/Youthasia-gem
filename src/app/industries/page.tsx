@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { ArrowRightIcon } from "@/components/icons";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
 import { YCS_INDUSTRIES } from "@/modules/platform/data";
 import { listJobs } from "@/modules/platform/store";
 
@@ -15,7 +16,8 @@ export const metadata: Metadata = {
   alternates: { canonical: "/industries" },
 };
 
-export default function IndustriesPage() {
+export default async function IndustriesPage() {
+  await hydrateDomainsFromPostgres(["jobs"]);
   const publishedJobs = listJobs().filter((job) => job.status === "Published");
 
   return (
