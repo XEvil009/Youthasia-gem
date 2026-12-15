@@ -144,7 +144,7 @@ function PortalWorkspaceInner() {
 
             <button
               type="button"
-              onClick={logout}
+              onClick={() => void logout()}
               className="mt-4 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-2 text-xs font-semibold text-[var(--ycs-color-primary)] hover:border-[var(--ycs-color-primary)]"
             >
               Sign Out

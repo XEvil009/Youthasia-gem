@@ -8,6 +8,7 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
+import type { User } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   dbCheckRateLimit,
@@ -30,6 +31,13 @@ import {
   isDatabaseConfigured,
   type PersistedAuthAccount,
 } from "@/lib/database/ycs-repository";
+import {
+  createSupabaseAdminClient,
+  isSupabaseAdminConfigured,
+  isSupabaseAuthConfigured,
+  verifySupabaseBearerJwt,
+} from "@/lib/supabase/admin";
+import { createClient as createSupabaseServerClient } from "@/lib/supabase/server";
 import { getCurrentUser } from "./get-current-user";
 
 export type AuthRole = "candidate" | "employer" | "staff" | "admin";
@@ -146,6 +154,14 @@ function generateSixDigitOtp(): string {
   return String(randomInt(100_000, 1_000_000));
 }
 
+function getAppOrigin(): string {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) {
+    return configured.replace(/\/+$/, "");
+  }
+  return "http://localhost:3000";
+}
+
 export function extractClientIpKey(request?: NextRequest): string {
   if (!request) return "local";
   const cfIp = request.headers.get("cf-connecting-ip")?.trim();
@@ -194,6 +210,110 @@ function fromBase64Url(input: string): string {
   const padLen = (4 - (input.length % 4)) % 4;
   const base64 = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
   return Buffer.from(base64, "base64").toString("utf8");
+}
+
+/* ==================== SUPABASE USER MAPPING ==================== */
+
+function isSupabaseUserSuspended(sbUser: User): boolean {
+  if (sbUser.app_metadata?.account_status === "suspended") {
+    return true;
+  }
+  const bannedUntilRaw = (sbUser as { banned_until?: string | null }).banned_until;
+  if (typeof bannedUntilRaw === "string" && bannedUntilRaw) {
+    const bannedUntilMs = new Date(bannedUntilRaw).getTime();
+    if (Number.isFinite(bannedUntilMs) && bannedUntilMs > Date.now()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function mapSupabaseUserToPublicAuthUser(sbUser: User): PublicAuthUser {
+  const metaRole = sbUser.app_metadata?.ycs_role;
+  const requestedPublicRole = sbUser.user_metadata?.requested_account_type;
+  const role: AuthRole =
+    metaRole === "admin" ||
+    metaRole === "staff" ||
+    metaRole === "employer" ||
+    metaRole === "candidate"
+      ? metaRole
+      : requestedPublicRole === "employer"
+        ? "employer"
+        : "candidate";
+
+  const emailVerified = Boolean(sbUser.email_confirmed_at);
+  const metaStatus = sbUser.app_metadata?.account_status;
+
+  let accountStatus: AccountVerificationState;
+  if (isSupabaseUserSuspended(sbUser)) {
+    accountStatus = "suspended";
+  } else if (metaStatus === "pending_review") {
+    accountStatus = "pending_review";
+  } else if (!emailVerified) {
+    accountStatus = role === "employer" ? "pending_review" : "pending_verification";
+  } else if (metaStatus === "active" || metaStatus === "pending_verification") {
+    accountStatus = "active";
+  } else {
+    accountStatus = "active";
+  }
+
+  return {
+    id: sbUser.id,
+    email: (sbUser.email ?? "").toLowerCase(),
+    fullName:
+      typeof sbUser.user_metadata?.full_name === "string" &&
+      sbUser.user_metadata.full_name.trim().length > 0
+        ? sbUser.user_metadata.full_name.trim()
+        : (sbUser.email ?? ""),
+    organizationName:
+      typeof sbUser.user_metadata?.organization_name === "string"
+        ? sbUser.user_metadata.organization_name.trim()
+        : "",
+    role,
+    accountStatus,
+    emailVerified,
+    createdAt: sbUser.created_at ?? new Date().toISOString(),
+  };
+}
+
+function toSessionFromPublicUser(user: PublicAuthUser): SessionPayload {
+  return {
+    sub: user.id,
+    email: user.email,
+    fullName: user.fullName,
+    organizationName: user.organizationName,
+    role: user.role,
+    accountStatus: user.accountStatus,
+    emailVerified: user.emailVerified,
+    exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+  };
+}
+
+async function listAllSupabaseUsers(): Promise<User[] | null> {
+  const admin = createSupabaseAdminClient();
+  if (!admin) return null;
+
+  const collected: User[] = [];
+  let page = 1;
+  const perPage = 200;
+
+  while (page <= 10) {
+    const { data, error } = await admin.auth.admin.listUsers({
+      page,
+      perPage,
+    });
+    if (error) {
+      return null;
+    }
+    const batch = data?.users ?? [];
+    collected.push(...batch);
+    if (batch.length < perPage) {
+      break;
+    }
+    page += 1;
+  }
+
+  return collected;
 }
 
 /* ==================== RATE LIMITING (POSTGRES + MEMORY FALLBACK) ==================== */
@@ -266,7 +386,7 @@ async function clearRateLimit(scopeKey: string): Promise<void> {
   getMemoryRateStore().delete(scopeKey);
 }
 
-/* ==================== SESSION TOKENS ==================== */
+/* ==================== LOCAL FALLBACK SESSION TOKENS ==================== */
 
 export function signSessionToken(user: PublicAuthUser): string {
   const payload: SessionPayload = {
@@ -342,7 +462,7 @@ export function toPublicUser(user: AuthUserRecord): PublicAuthUser {
 
 /* ==================== ACCOUNT PERSISTENCE HELPERS ==================== */
 
-async function findAccountByEmail(email: string): Promise<AuthUserRecord | null> {
+async function findFallbackAccountByEmail(email: string): Promise<AuthUserRecord | null> {
   const normalized = email.trim().toLowerCase();
   const dbActive = await isDatabaseConfigured();
   if (dbActive) {
@@ -352,7 +472,7 @@ async function findAccountByEmail(email: string): Promise<AuthUserRecord | null>
   return getUserStore().find((u) => u.email.toLowerCase() === normalized) ?? null;
 }
 
-async function findAccountById(id: string): Promise<AuthUserRecord | null> {
+async function findFallbackAccountById(id: string): Promise<AuthUserRecord | null> {
   const dbActive = await isDatabaseConfigured();
   if (dbActive) {
     const row = await dbGetAuthAccountById(id);
@@ -362,6 +482,12 @@ async function findAccountById(id: string): Promise<AuthUserRecord | null> {
 }
 
 async function hasAnyAdminAccount(): Promise<boolean> {
+  if (isSupabaseAuthConfigured()) {
+    const users = await listAllSupabaseUsers();
+    if (!users) return false;
+    return users.some((u) => u.app_metadata?.ycs_role === "admin");
+  }
+
   const dbActive = await isDatabaseConfigured();
   if (dbActive) {
     const hasAdmin = await dbHasAdminAccount();
@@ -371,6 +497,14 @@ async function hasAnyAdminAccount(): Promise<boolean> {
 }
 
 async function findPersistedAdminEmail(): Promise<string | null> {
+  if (isSupabaseAuthConfigured()) {
+    const users = await listAllSupabaseUsers();
+    const admin = users?.find(
+      (u) => u.app_metadata?.ycs_role === "admin" && !isSupabaseUserSuspended(u),
+    );
+    return admin?.email?.toLowerCase() ?? null;
+  }
+
   const dbActive = await isDatabaseConfigured();
   if (dbActive) {
     const email = await dbFindAdminAccountEmail();
@@ -383,35 +517,50 @@ async function findPersistedAdminEmail(): Promise<string | null> {
 }
 
 export async function isEmailRegistered(email: string): Promise<boolean> {
-  const existing = await findAccountByEmail(email);
+  const normalized = email.trim().toLowerCase();
+  if (isSupabaseAuthConfigured()) {
+    const users = await listAllSupabaseUsers();
+    if (users) {
+      return users.some((u) => (u.email ?? "").toLowerCase() === normalized);
+    }
+    return false;
+  }
+  const existing = await findFallbackAccountByEmail(normalized);
   return Boolean(existing);
 }
 
 /* ==================== AUTH SYSTEM STATUS & ADMIN BOOTSTRAP ==================== */
 
 export async function getAuthSystemStatus(): Promise<{
+  authProvider: "supabase" | "local_preview_fallback";
   supabaseConfigured: boolean;
+  supabaseAdminConfigured: boolean;
   envPasscodeConfigured: boolean;
   bootstrapTokenConfigured: boolean;
   adminClaimed: boolean;
   requiresAdminBootstrap: boolean;
 }> {
-  const supabaseConfigured = Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
-  );
-  const envPasscodeConfigured = Boolean(process.env.YCS_ADMIN_PASSCODE?.trim());
+  const supabaseConfigured = isSupabaseAuthConfigured();
+  const supabaseAdminConfigured = isSupabaseAdminConfigured();
+  const envPasscodeConfigured =
+    !supabaseConfigured && Boolean(process.env.YCS_ADMIN_PASSCODE?.trim());
   const bootstrapTokenConfigured = Boolean(
-    process.env.YCS_ADMIN_BOOTSTRAP_TOKEN?.trim(),
+    process.env.YCS_ADMIN_BOOTSTRAP_TOKEN?.trim() ||
+      (!supabaseConfigured && process.env.YCS_ADMIN_PASSCODE?.trim()),
   );
   const adminClaimed = await hasAnyAdminAccount();
 
   return {
+    authProvider: supabaseConfigured ? "supabase" : "local_preview_fallback",
     supabaseConfigured,
+    supabaseAdminConfigured,
     envPasscodeConfigured,
     bootstrapTokenConfigured,
     adminClaimed,
-    requiresAdminBootstrap: bootstrapTokenConfigured && !adminClaimed,
+    requiresAdminBootstrap:
+      bootstrapTokenConfigured &&
+      !adminClaimed &&
+      (!supabaseConfigured || supabaseAdminConfigured),
   };
 }
 
@@ -422,7 +571,7 @@ export async function bootstrapFirstAdmin(input: {
   bootstrapToken?: unknown;
   clientIpKey?: string;
 }): Promise<
-  | { ok: true; user: PublicAuthUser; token: string }
+  | { ok: true; user: PublicAuthUser; token: string | null }
   | { ok: false; status: number; error: string; retryAfterSeconds?: number }
 > {
   const ipKey = input.clientIpKey || "local";
@@ -442,8 +591,7 @@ export async function bootstrapFirstAdmin(input: {
 
   const configuredSecret =
     process.env.YCS_ADMIN_BOOTSTRAP_TOKEN?.trim() ||
-    process.env.YCS_ADMIN_PASSCODE?.trim() ||
-    "";
+    (!isSupabaseAuthConfigured() ? process.env.YCS_ADMIN_PASSCODE?.trim() ?? "" : "");
 
   if (!configuredSecret) {
     return {
@@ -513,7 +661,78 @@ export async function bootstrapFirstAdmin(input: {
     };
   }
 
-  if (await findAccountByEmail(email)) {
+  if (isSupabaseAuthConfigured()) {
+    const admin = createSupabaseAdminClient();
+    if (!admin) {
+      return {
+        ok: false,
+        status: 503,
+        error: "SUPABASE_SERVICE_ROLE_KEY is required on the server to provision the first administrator.",
+      };
+    }
+
+    const existingUsers = await listAllSupabaseUsers();
+    if (!existingUsers) {
+      return {
+        ok: false,
+        status: 503,
+        error: "Unable to query Supabase Auth directory.",
+      };
+    }
+    if (existingUsers.some((u) => u.app_metadata?.ycs_role === "admin")) {
+      return {
+        ok: false,
+        status: 403,
+        error:
+          "Administrator access has already been claimed. Sign in with your administrator credentials.",
+      };
+    }
+    if (existingUsers.some((u) => (u.email ?? "").toLowerCase() === email)) {
+      return {
+        ok: false,
+        status: 409,
+        error: "An account with this email already exists.",
+      };
+    }
+
+    const { data: created, error: createError } = await admin.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: {
+        full_name: fullName,
+        organization_name: "Youthasia Consultancy Services",
+      },
+      app_metadata: {
+        ycs_role: "admin",
+        account_status: "active",
+      },
+    });
+    if (createError || !created.user) {
+      return {
+        ok: false,
+        status: createError?.message.toLowerCase().includes("already") ? 409 : 500,
+        error: createError?.message ?? "Unable to create Supabase administrator account.",
+      };
+    }
+
+    const supabase = await createSupabaseServerClient();
+    const { data: signInData } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+
+    await clearRateLimit(`bootstrap:ip:${ipKey}`);
+    await clearRateLimit("bootstrap:global");
+
+    return {
+      ok: true,
+      user: mapSupabaseUserToPublicAuthUser(signInData.user ?? created.user),
+      token: signInData.session?.access_token ?? null,
+    };
+  }
+
+  if (await findFallbackAccountByEmail(email)) {
     return {
       ok: false,
       status: 409,
@@ -575,8 +794,8 @@ export async function registerPublicAccount(input: {
   | {
       ok: true;
       user: PublicAuthUser;
-      token: string;
-      otpForMailerOnly: string;
+      token: string | null;
+      otpForMailerOnly: string | null;
     }
   | { ok: false; status: number; error: string; retryAfterSeconds?: number }
 > {
@@ -600,7 +819,6 @@ export async function registerPublicAccount(input: {
   const organizationName =
     typeof input.organizationName === "string" ? input.organizationName.trim() : "";
 
-  // Strictly block public registration for staff or admin privileges
   if (rawType !== "candidate" && rawType !== "employer") {
     return {
       ok: false,
@@ -631,7 +849,85 @@ export async function registerPublicAccount(input: {
     };
   }
 
-  if (await findAccountByEmail(email)) {
+  if (isSupabaseAuthConfigured()) {
+    const supabase = await createSupabaseServerClient();
+    const initialStatus: AccountVerificationState =
+      rawType === "employer" ? "pending_review" : "pending_verification";
+
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        emailRedirectTo: `${getAppOrigin()}/auth/callback`,
+        data: {
+          full_name: fullName,
+          organization_name: rawType === "employer" ? organizationName : "",
+          requested_account_type: rawType,
+        },
+      },
+    });
+
+    if (error) {
+      const lowerMsg = error.message.toLowerCase();
+      if (lowerMsg.includes("already registered") || lowerMsg.includes("exists")) {
+        return {
+          ok: false,
+          status: 409,
+          error: "An account with this email already exists. Please sign in.",
+        };
+      }
+      return {
+        ok: false,
+        status: error.status && error.status >= 400 ? error.status : 400,
+        error: error.message,
+      };
+    }
+
+    if (!data.user) {
+      return {
+        ok: false,
+        status: 500,
+        error: "Unable to create Supabase user account.",
+      };
+    }
+
+    if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return {
+        ok: false,
+        status: 409,
+        error: "An account with this email already exists. Please sign in.",
+      };
+    }
+
+    const admin = createSupabaseAdminClient();
+    let finalUser = data.user;
+    if (admin) {
+      const { data: updated } = await admin.auth.admin.updateUserById(data.user.id, {
+        app_metadata: {
+          ycs_role: rawType,
+          account_status: data.user.email_confirmed_at
+            ? rawType === "employer"
+              ? "pending_review"
+              : "active"
+            : initialStatus,
+        },
+      });
+      if (updated?.user) {
+        finalUser = updated.user;
+      }
+    }
+
+    await recordRateLimitFailure(`register:ip:${ipKey}`, MAX_IP_FAILURES);
+
+    return {
+      ok: true,
+      user: mapSupabaseUserToPublicAuthUser(finalUser),
+      token: data.session?.access_token ?? null,
+      otpForMailerOnly: null,
+    };
+  }
+
+  if (await findFallbackAccountByEmail(email)) {
     return {
       ok: false,
       status: 409,
@@ -692,8 +988,15 @@ export async function loginWithCredentials(input: {
   password?: unknown;
   clientIpKey?: string;
 }): Promise<
-  | { ok: true; user: PublicAuthUser; token: string }
-  | { ok: false; status: number; error: string; retryAfterSeconds?: number }
+  | { ok: true; user: PublicAuthUser; token: string | null }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      retryAfterSeconds?: number;
+      code?: "EMAIL_VERIFICATION_REQUIRED";
+      email?: string;
+    }
 > {
   const email =
     typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
@@ -722,7 +1025,60 @@ export async function loginWithCredentials(input: {
     };
   }
 
-  // Env passcode is strictly bound to YCS_ADMIN_EMAIL or an existing persisted admin account
+  if (isSupabaseAuthConfigured()) {
+    const supabase = await createSupabaseServerClient();
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+
+    if (error || !data.user) {
+      const msg = error?.message ?? "";
+      if (msg.toLowerCase().includes("email not confirmed")) {
+        return {
+          ok: false,
+          status: 403,
+          code: "EMAIL_VERIFICATION_REQUIRED",
+          email,
+          error:
+            "Please verify your email address with the 6-digit code sent to your inbox before signing in.",
+        };
+      }
+
+      const [emailFail, ipFail] = await Promise.all([
+        recordRateLimitFailure(`login:email:${email}`, MAX_EMAIL_FAILURES),
+        recordRateLimitFailure(`login:ip:${ipKey}`, MAX_IP_FAILURES),
+      ]);
+      if (!emailFail.allowed || !ipFail.allowed) {
+        const retry = Math.max(emailFail.retryAfterSeconds, ipFail.retryAfterSeconds);
+        return {
+          ok: false,
+          status: 429,
+          retryAfterSeconds: retry,
+          error: "Too many failed sign-in attempts. Account login is temporarily locked.",
+        };
+      }
+      return { ok: false, status: 401, error: "Invalid email or password." };
+    }
+
+    const mapped = mapSupabaseUserToPublicAuthUser(data.user);
+    if (mapped.accountStatus === "suspended") {
+      await supabase.auth.signOut().catch(() => undefined);
+      return {
+        ok: false,
+        status: 403,
+        error: "This account is suspended. Contact YCS governance.",
+      };
+    }
+
+    await clearRateLimit(`login:email:${email}`);
+    return {
+      ok: true,
+      user: mapped,
+      token: data.session?.access_token ?? null,
+    };
+  }
+
   const envPasscode = process.env.YCS_ADMIN_PASSCODE?.trim() ?? "";
   if (envPasscode.length > 0) {
     const configuredAdminEmail = process.env.YCS_ADMIN_EMAIL?.trim().toLowerCase() ?? "";
@@ -736,7 +1092,7 @@ export async function loginWithCredentials(input: {
       constantTimeEqualText(password, envPasscode)
     ) {
       await clearRateLimit(`login:email:${email}`);
-      const existingAdmin = await findAccountByEmail(email);
+      const existingAdmin = await findFallbackAccountByEmail(email);
       const adminUser: PublicAuthUser = existingAdmin && existingAdmin.role === "admin"
         ? toPublicUser(existingAdmin)
         : {
@@ -758,7 +1114,7 @@ export async function loginWithCredentials(input: {
     }
   }
 
-  const user = await findAccountByEmail(email);
+  const user = await findFallbackAccountByEmail(email);
   if (!user || !verifyPassword(password, user.passwordHash)) {
     const [emailFail, ipFail] = await Promise.all([
       recordRateLimitFailure(`login:email:${email}`, MAX_EMAIL_FAILURES),
@@ -797,15 +1153,16 @@ export async function loginWithCredentials(input: {
 /* ==================== EMAIL OTP VERIFICATION & RESEND ==================== */
 
 export async function verifyUserEmailCode(
-  userId: string,
+  userIdOrEmail: string,
   code: string,
   clientIpKey = "local",
 ): Promise<
-  | { ok: true; user: PublicAuthUser; token: string }
+  | { ok: true; user: PublicAuthUser; token: string | null }
   | { ok: false; status: number; error: string; retryAfterSeconds?: number }
 > {
+  const scopeId = userIdOrEmail.trim().toLowerCase();
   const [userLimit, ipLimit] = await Promise.all([
-    checkRateLimit(`otp:user:${userId}`),
+    checkRateLimit(`otp:user:${scopeId}`),
     checkRateLimit(`otp:ip:${clientIpKey}`),
   ]);
   if (!userLimit.allowed || !ipLimit.allowed) {
@@ -817,7 +1174,102 @@ export async function verifyUserEmailCode(
     };
   }
 
-  const user = await findAccountById(userId);
+  const cleanCode = code.trim();
+  if (!/^\d{6}$/.test(cleanCode)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Verification code must be a 6-digit number.",
+    };
+  }
+
+  if (isSupabaseAuthConfigured()) {
+    let targetEmail = VALID_EMAIL_RE.test(scopeId) ? scopeId : "";
+    if (!targetEmail) {
+      const admin = createSupabaseAdminClient();
+      if (admin) {
+        const { data } = await admin.auth.admin.getUserById(userIdOrEmail);
+        targetEmail = data.user?.email?.toLowerCase() ?? "";
+      }
+    }
+    if (!targetEmail) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Email address is required to verify your Supabase verification code.",
+      };
+    }
+
+    const supabase = await createSupabaseServerClient();
+    let verifyRes = await supabase.auth.verifyOtp({
+      email: targetEmail,
+      token: cleanCode,
+      type: "signup",
+    });
+    if (verifyRes.error || !verifyRes.data.user) {
+      verifyRes = await supabase.auth.verifyOtp({
+        email: targetEmail,
+        token: cleanCode,
+        type: "email",
+      });
+    }
+
+    if (verifyRes.error || !verifyRes.data.user) {
+      const [failUser, failIp] = await Promise.all([
+        recordRateLimitFailure(`otp:user:${scopeId}`, MAX_OTP_ATTEMPTS),
+        recordRateLimitFailure(`otp:ip:${clientIpKey}`, MAX_IP_FAILURES),
+      ]);
+      if (!failUser.allowed || !failIp.allowed) {
+        return {
+          ok: false,
+          status: 429,
+          retryAfterSeconds: Math.max(failUser.retryAfterSeconds, failIp.retryAfterSeconds),
+          error: "Too many invalid verification attempts. Please request a new code later.",
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        error: "Invalid or expired verification code.",
+      };
+    }
+
+    let verifiedUser = verifyRes.data.user;
+    const mappedBefore = mapSupabaseUserToPublicAuthUser(verifiedUser);
+    if (mappedBefore.accountStatus === "suspended") {
+      await supabase.auth.signOut().catch(() => undefined);
+      return { ok: false, status: 403, error: "This account is suspended." };
+    }
+
+    const admin = createSupabaseAdminClient();
+    if (admin) {
+      const nextStatus: AccountVerificationState =
+        mappedBefore.role === "employer" && mappedBefore.accountStatus === "pending_review"
+          ? "pending_review"
+          : "active";
+      const { data: updated } = await admin.auth.admin.updateUserById(verifiedUser.id, {
+        app_metadata: {
+          ...verifiedUser.app_metadata,
+          ycs_role: mappedBefore.role,
+          account_status: nextStatus,
+        },
+      });
+      if (updated?.user) {
+        verifiedUser = updated.user;
+      }
+    }
+
+    await clearRateLimit(`otp:user:${scopeId}`);
+    return {
+      ok: true,
+      user: mapSupabaseUserToPublicAuthUser(verifiedUser),
+      token: verifyRes.data.session?.access_token ?? null,
+    };
+  }
+
+  const user = VALID_EMAIL_RE.test(scopeId)
+    ? await findFallbackAccountByEmail(scopeId)
+    : await findFallbackAccountById(userIdOrEmail);
   if (!user) {
     return { ok: false, status: 404, error: "Account not found." };
   }
@@ -829,7 +1281,6 @@ export async function verifyUserEmailCode(
     return { ok: true, user: publicUser, token: signSessionToken(publicUser) };
   }
 
-  const cleanCode = code.trim();
   const isExpired =
     !user.verificationExpiresAt ||
     new Date(user.verificationExpiresAt).getTime() < Date.now();
@@ -837,8 +1288,7 @@ export async function verifyUserEmailCode(
   if (
     !user.verificationCodeHash ||
     isExpired ||
-    user.verificationAttempts >= MAX_OTP_ATTEMPTS ||
-    !/^\d{6}$/.test(cleanCode)
+    user.verificationAttempts >= MAX_OTP_ATTEMPTS
   ) {
     return {
       ok: false,
@@ -856,7 +1306,7 @@ export async function verifyUserEmailCode(
     }
 
     const [failUser, failIp] = await Promise.all([
-      recordRateLimitFailure(`otp:user:${userId}`, MAX_OTP_ATTEMPTS),
+      recordRateLimitFailure(`otp:user:${scopeId}`, MAX_OTP_ATTEMPTS),
       recordRateLimitFailure(`otp:ip:${clientIpKey}`, MAX_IP_FAILURES),
     ]);
     if (!failUser.allowed || !failIp.allowed) {
@@ -897,25 +1347,26 @@ export async function verifyUserEmailCode(
     user.verificationAttempts = 0;
   }
 
-  await clearRateLimit(`otp:user:${userId}`);
+  await clearRateLimit(`otp:user:${scopeId}`);
 
   const publicUser = toPublicUser(verifiedRecord);
   return { ok: true, user: publicUser, token: signSessionToken(publicUser) };
 }
 
 export async function resendVerificationCode(
-  userId: string,
+  userIdOrEmail: string,
   clientIpKey = "local",
 ): Promise<
   | {
       ok: true;
       email: string;
       fullName: string;
-      otpForMailerOnly: string;
+      otpForMailerOnly: string | null;
     }
   | { ok: false; status: number; error: string; retryAfterSeconds?: number }
 > {
-  const userLimit = await checkRateLimit(`resend:user:${userId}`);
+  const scopeId = userIdOrEmail.trim().toLowerCase();
+  const userLimit = await checkRateLimit(`resend:user:${scopeId}`);
   const ipLimit = await checkRateLimit(`resend:ip:${clientIpKey}`);
   if (!userLimit.allowed || !ipLimit.allowed) {
     return {
@@ -926,7 +1377,61 @@ export async function resendVerificationCode(
     };
   }
 
-  const user = await findAccountById(userId);
+  if (isSupabaseAuthConfigured()) {
+    let targetEmail = VALID_EMAIL_RE.test(scopeId) ? scopeId : "";
+    let fullName = "";
+    if (!targetEmail) {
+      const admin = createSupabaseAdminClient();
+      if (admin) {
+        const { data } = await admin.auth.admin.getUserById(userIdOrEmail);
+        if (data.user) {
+          if (data.user.email_confirmed_at) {
+            return { ok: false, status: 400, error: "Email address is already verified." };
+          }
+          targetEmail = data.user.email?.toLowerCase() ?? "";
+          fullName =
+            typeof data.user.user_metadata?.full_name === "string"
+              ? data.user.user_metadata.full_name
+              : targetEmail;
+        }
+      }
+    }
+    if (!targetEmail) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Email address is required to resend verification instructions.",
+      };
+    }
+
+    const supabase = await createSupabaseServerClient();
+    const { error } = await supabase.auth.resend({
+      type: "signup",
+      email: targetEmail,
+      options: { emailRedirectTo: `${getAppOrigin()}/auth/callback` },
+    });
+    if (error) {
+      return {
+        ok: false,
+        status: error.status && error.status >= 400 ? error.status : 400,
+        error: error.message,
+      };
+    }
+
+    await recordRateLimitFailure(`resend:user:${scopeId}`, 3);
+    await recordRateLimitFailure(`resend:ip:${clientIpKey}`, 6);
+
+    return {
+      ok: true,
+      email: targetEmail,
+      fullName: fullName || targetEmail,
+      otpForMailerOnly: null,
+    };
+  }
+
+  const user = VALID_EMAIL_RE.test(scopeId)
+    ? await findFallbackAccountByEmail(scopeId)
+    : await findFallbackAccountById(userIdOrEmail);
   if (!user) {
     return { ok: false, status: 404, error: "Account not found." };
   }
@@ -946,7 +1451,7 @@ export async function resendVerificationCode(
     user.verificationAttempts = 0;
   }
 
-  await recordRateLimitFailure(`resend:user:${userId}`, 3);
+  await recordRateLimitFailure(`resend:user:${scopeId}`, 3);
   await recordRateLimitFailure(`resend:ip:${clientIpKey}`, 6);
 
   return {
@@ -1016,7 +1521,7 @@ export async function acceptStaffInvitation(input: {
   password?: unknown;
   clientIpKey?: string;
 }): Promise<
-  | { ok: true; user: PublicAuthUser; token: string }
+  | { ok: true; user: PublicAuthUser; token: string | null }
   | { ok: false; status: number; error: string; retryAfterSeconds?: number }
 > {
   const ipKey = input.clientIpKey || "local";
@@ -1066,7 +1571,73 @@ export async function acceptStaffInvitation(input: {
     return { ok: false, status: 410, error: "Invitation token has expired." };
   }
 
-  if (await findAccountByEmail(invite.email)) {
+  if (isSupabaseAuthConfigured()) {
+    const admin = createSupabaseAdminClient();
+    if (!admin) {
+      return {
+        ok: false,
+        status: 503,
+        error: "SUPABASE_SERVICE_ROLE_KEY is required on the server to activate staff invitations.",
+      };
+    }
+
+    if (await isEmailRegistered(invite.email)) {
+      return {
+        ok: false,
+        status: 409,
+        error: "An account already exists for this invited email.",
+      };
+    }
+
+    if (dbActive) {
+      const consumed = await dbConsumeStaffInvite(invite.id);
+      if (!consumed) {
+        return {
+          ok: false,
+          status: 409,
+          error: "Invitation has already been used or expired.",
+        };
+      }
+    } else {
+      invite.consumedAt = new Date().toISOString();
+    }
+
+    const { data: created, error: createError } = await admin.auth.admin.createUser({
+      email: invite.email,
+      password,
+      email_confirm: true,
+      user_metadata: {
+        full_name: fullName,
+        organization_name: invite.organizationName,
+      },
+      app_metadata: {
+        ycs_role: "staff",
+        account_status: "active",
+      },
+    });
+    if (createError || !created.user) {
+      return {
+        ok: false,
+        status: createError?.message.toLowerCase().includes("already") ? 409 : 500,
+        error: createError?.message ?? "Unable to create Supabase staff account.",
+      };
+    }
+
+    const supabase = await createSupabaseServerClient();
+    const { data: signInData } = await supabase.auth.signInWithPassword({
+      email: invite.email,
+      password,
+    });
+
+    await clearRateLimit(`invite:ip:${ipKey}`);
+    return {
+      ok: true,
+      user: mapSupabaseUserToPublicAuthUser(signInData.user ?? created.user),
+      token: signInData.session?.access_token ?? null,
+    };
+  }
+
+  if (await findFallbackAccountByEmail(invite.email)) {
     return {
       ok: false,
       status: 409,
@@ -1120,6 +1691,13 @@ export async function acceptStaffInvitation(input: {
 }
 
 export async function listRegisteredAccounts(): Promise<PublicAuthUser[]> {
+  if (isSupabaseAuthConfigured()) {
+    const users = (await listAllSupabaseUsers()) ?? [];
+    return users
+      .map(mapSupabaseUserToPublicAuthUser)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
   if (await isDatabaseConfigured()) {
     const rows = (await dbListAuthAccounts()) ?? [];
     return rows.map(toPublicUser);
@@ -1131,6 +1709,27 @@ export async function updateRegisteredAccountStatus(
   userId: string,
   accountStatus: AccountVerificationState,
 ): Promise<PublicAuthUser | null> {
+  if (isSupabaseAuthConfigured()) {
+    const admin = createSupabaseAdminClient();
+    if (!admin) return null;
+
+    const { data: existing, error: fetchError } = await admin.auth.admin.getUserById(userId);
+    if (fetchError || !existing.user) return null;
+
+    const { data: updated, error: updateError } = await admin.auth.admin.updateUserById(
+      userId,
+      {
+        app_metadata: {
+          ...existing.user.app_metadata,
+          account_status: accountStatus,
+        },
+        ban_duration: accountStatus === "suspended" ? "876000h" : "none",
+      },
+    );
+    if (updateError || !updated.user) return null;
+    return mapSupabaseUserToPublicAuthUser(updated.user);
+  }
+
   if (await isDatabaseConfigured()) {
     const updated = await dbUpdateAuthAccountStatus(userId, accountStatus);
     return updated ? toPublicUser(updated) : null;
@@ -1144,14 +1743,45 @@ export async function updateRegisteredAccountStatus(
 /* ==================== REQUEST SESSION & VERIFICATION ENFORCEMENT ==================== */
 
 /**
- * Resolves the verified caller session from either:
- * 1) `Authorization: Bearer <token>` signed session header, OR
- * 2) Verified Supabase SSR user via getCurrentUser() when Supabase env is active.
+ * Resolves the verified caller session from:
+ * - Supabase Auth SSR cookies (getCurrentUser) or Supabase Bearer JWT when Supabase is active
+ * - Local fallback signed HMAC Bearer token ONLY when Supabase env vars are unconfigured
  */
 export async function resolveRequestSession(
   request: NextRequest,
 ): Promise<SessionPayload | null> {
   const authHeader = request.headers.get("authorization") ?? "";
+
+  if (isSupabaseAuthConfigured()) {
+    if (authHeader.toLowerCase().startsWith("bearer ")) {
+      const jwt = authHeader.slice(7).trim();
+      const sbUser = await verifySupabaseBearerJwt(jwt);
+      if (sbUser && sbUser.email) {
+        const mapped = mapSupabaseUserToPublicAuthUser(sbUser);
+        if (mapped.accountStatus === "suspended") {
+          return null;
+        }
+        return toSessionFromPublicUser(mapped);
+      }
+      return null;
+    }
+
+    try {
+      const sbUser = await getCurrentUser();
+      if (sbUser && sbUser.email) {
+        const mapped = mapSupabaseUserToPublicAuthUser(sbUser);
+        if (mapped.accountStatus === "suspended") {
+          return null;
+        }
+        return toSessionFromPublicUser(mapped);
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
+  }
+
   if (authHeader.toLowerCase().startsWith("bearer ")) {
     const token = authHeader.slice(7).trim();
     const verified = verifySessionToken(token);
@@ -1159,7 +1789,7 @@ export async function resolveRequestSession(
       if (verified.sub === "usr-env-admin") {
         return verified;
       }
-      const liveUser = await findAccountById(verified.sub);
+      const liveUser = await findFallbackAccountById(verified.sub);
       if (liveUser) {
         if (liveUser.accountStatus === "suspended") {
           return null;
@@ -1176,36 +1806,6 @@ export async function resolveRequestSession(
       }
       return verified;
     }
-  }
-
-  try {
-    const sbUser = await getCurrentUser();
-    if (sbUser && sbUser.email) {
-      const metaRole = sbUser.app_metadata?.ycs_role;
-      const role: AuthRole =
-        metaRole === "admin" || metaRole === "staff" || metaRole === "employer"
-          ? metaRole
-          : "candidate";
-      const emailVerified = Boolean(sbUser.email_confirmed_at);
-      return {
-        sub: sbUser.id,
-        email: sbUser.email.toLowerCase(),
-        fullName:
-          typeof sbUser.user_metadata?.full_name === "string"
-            ? sbUser.user_metadata.full_name
-            : sbUser.email,
-        organizationName:
-          typeof sbUser.user_metadata?.organization_name === "string"
-            ? sbUser.user_metadata.organization_name
-            : "",
-        role,
-        accountStatus: emailVerified ? "active" : "pending_verification",
-        emailVerified,
-        exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
-      };
-    }
-  } catch {
-    // Fall through cleanly as unauthenticated when Supabase is unavailable
   }
 
   return null;

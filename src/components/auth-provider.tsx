@@ -15,7 +15,9 @@ import type {
 } from "@/lib/auth/session-auth";
 
 export interface AuthSystemStatus {
+  authProvider: "supabase" | "local_preview_fallback";
   supabaseConfigured: boolean;
+  supabaseAdminConfigured: boolean;
   envPasscodeConfigured: boolean;
   adminClaimed: boolean;
   requiresAdminBootstrap: boolean;
@@ -23,7 +25,11 @@ export interface AuthSystemStatus {
 
 export type AuthActionResult =
   | { ok: true; user: PublicAuthUser }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      verificationRequiredForEmail?: string;
+    };
 
 interface AuthContextValue {
   token: string | null;
@@ -49,13 +55,13 @@ interface AuthContextValue {
     fullName: string;
     password: string;
   }) => Promise<AuthActionResult>;
-  verifyEmail: (code: string) => Promise<AuthActionResult>;
-  resendVerification: () => Promise<{
+  verifyEmail: (code: string, emailOverride?: string) => Promise<AuthActionResult>;
+  resendVerification: (emailOverride?: string) => Promise<{
     ok: boolean;
     error?: string;
     message?: string;
   }>;
-  logout: () => void;
+  logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
   authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }
@@ -65,7 +71,6 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export type { AccountVerificationState, AuthRole, PublicAuthUser };
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  // Strictly hold verified Bearer session token in React memory (never persisted to browser storage)
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<PublicAuthUser | null>(null);
   const [systemStatus, setSystemStatus] = useState<AuthSystemStatus | null>(null);
@@ -160,13 +165,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         const data = (await res.json()) as {
           user?: PublicAuthUser;
-          token?: string;
+          token?: string | null;
           error?: string;
+          code?: string;
+          email?: string;
         };
-        if (!res.ok || !data.user || !data.token) {
-          return { ok: false, error: data.error ?? "Sign-in failed." };
+        if (!res.ok || !data.user) {
+          return {
+            ok: false,
+            error: data.error ?? "Sign-in failed.",
+            verificationRequiredForEmail:
+              data.code === "EMAIL_VERIFICATION_REQUIRED"
+                ? (data.email ?? email.trim().toLowerCase())
+                : undefined,
+          };
         }
-        setToken(data.token);
+        setToken(data.token ?? null);
         setUser(data.user);
         return { ok: true, user: data.user };
       } catch {
@@ -192,13 +206,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         const data = (await res.json()) as {
           user?: PublicAuthUser;
-          token?: string;
+          token?: string | null;
           error?: string;
         };
-        if (!res.ok || !data.user || !data.token) {
+        if (!res.ok || !data.user) {
           return { ok: false, error: data.error ?? "Registration failed." };
         }
-        setToken(data.token);
+        setToken(data.token ?? null);
         setUser(data.user);
         return {
           ok: true,
@@ -226,16 +240,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         const data = (await res.json()) as {
           user?: PublicAuthUser;
-          token?: string;
+          token?: string | null;
           error?: string;
         };
-        if (!res.ok || !data.user || !data.token) {
+        if (!res.ok || !data.user) {
           return {
             ok: false,
             error: data.error ?? "Unable to claim administrator access.",
           };
         }
-        setToken(data.token);
+        setToken(data.token ?? null);
         setUser(data.user);
         setSystemStatus((prev) =>
           prev
@@ -267,16 +281,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         const data = (await res.json()) as {
           user?: PublicAuthUser;
-          token?: string;
+          token?: string | null;
           error?: string;
         };
-        if (!res.ok || !data.user || !data.token) {
+        if (!res.ok || !data.user) {
           return {
             ok: false,
             error: data.error ?? "Unable to accept staff invitation.",
           };
         }
-        setToken(data.token);
+        setToken(data.token ?? null);
         setUser(data.user);
         return { ok: true, user: data.user };
       } catch {
@@ -287,62 +301,76 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const verifyEmail = useCallback(
-    async (code: string): Promise<AuthActionResult> => {
+    async (code: string, emailOverride?: string): Promise<AuthActionResult> => {
       try {
         const res = await authFetch("/api/auth/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code }),
+          body: JSON.stringify({
+            code,
+            email: emailOverride ?? user?.email,
+          }),
         });
         const data = (await res.json()) as {
           user?: PublicAuthUser;
-          token?: string;
+          token?: string | null;
           error?: string;
         };
-        if (!res.ok || !data.user || !data.token) {
+        if (!res.ok || !data.user) {
           return {
             ok: false,
             error: data.error ?? "Verification code was not accepted.",
           };
         }
-        setToken(data.token);
+        setToken(data.token ?? null);
         setUser(data.user);
         return { ok: true, user: data.user };
       } catch {
         return { ok: false, error: "Network error verifying email." };
       }
     },
-    [authFetch],
+    [authFetch, user],
   );
 
-  const resendVerification = useCallback(async () => {
-    try {
-      const res = await authFetch("/api/auth/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "resend" }),
-      });
-      const data = (await res.json()) as {
-        sent?: boolean;
-        email?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.sent) {
-        return {
-          ok: false,
-          error: data.error ?? "Unable to resend verification email.",
+  const resendVerification = useCallback(
+    async (emailOverride?: string) => {
+      try {
+        const res = await authFetch("/api/auth/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "resend",
+            email: emailOverride ?? user?.email,
+          }),
+        });
+        const data = (await res.json()) as {
+          sent?: boolean;
+          email?: string;
+          error?: string;
         };
+        if (!res.ok || !data.sent) {
+          return {
+            ok: false,
+            error: data.error ?? "Unable to resend verification email.",
+          };
+        }
+        return {
+          ok: true,
+          message: `A fresh verification code was sent to ${data.email ?? "your email"}.`,
+        };
+      } catch {
+        return { ok: false, error: "Network error sending verification email." };
       }
-      return {
-        ok: true,
-        message: `A fresh 6-digit verification code was sent to ${data.email ?? "your email"}.`,
-      };
-    } catch {
-      return { ok: false, error: "Network error sending verification email." };
-    }
-  }, [authFetch]);
+    },
+    [authFetch, user],
+  );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Clear client state regardless
+    }
     setToken(null);
     setUser(null);
   }, []);

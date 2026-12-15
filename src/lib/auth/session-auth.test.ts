@@ -1,9 +1,76 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { User } from "@supabase/supabase-js";
 import { NextRequest } from "next/server";
 
-vi.mock("@/lib/auth/get-current-user", () => ({
-  getCurrentUser: vi.fn().mockResolvedValue(null),
+const {
+  mockGetCurrentUser,
+  mockSbSignUp,
+  mockSbSignInWithPassword,
+  mockSbVerifyOtp,
+  mockSbResend,
+  mockSbSignOut,
+  mockAdminListUsers,
+  mockAdminCreateUser,
+  mockAdminUpdateUserById,
+  mockAdminGetUserById,
+  mockVerifyBearerJwt,
+} = vi.hoisted(() => ({
+  mockGetCurrentUser: vi.fn(),
+  mockSbSignUp: vi.fn(),
+  mockSbSignInWithPassword: vi.fn(),
+  mockSbVerifyOtp: vi.fn(),
+  mockSbResend: vi.fn(),
+  mockSbSignOut: vi.fn(),
+  mockAdminListUsers: vi.fn(),
+  mockAdminCreateUser: vi.fn(),
+  mockAdminUpdateUserById: vi.fn(),
+  mockAdminGetUserById: vi.fn(),
+  mockVerifyBearerJwt: vi.fn(),
 }));
+
+vi.mock("@/lib/auth/get-current-user", () => ({
+  getCurrentUser: mockGetCurrentUser,
+}));
+
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: vi.fn().mockResolvedValue({
+    auth: {
+      signUp: mockSbSignUp,
+      signInWithPassword: mockSbSignInWithPassword,
+      verifyOtp: mockSbVerifyOtp,
+      resend: mockSbResend,
+      signOut: mockSbSignOut,
+    },
+  }),
+}));
+
+vi.mock("@/lib/supabase/admin", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/supabase/admin")>(
+    "@/lib/supabase/admin",
+  );
+  return {
+    ...actual,
+    verifySupabaseBearerJwt: mockVerifyBearerJwt,
+    createSupabaseAdminClient: vi.fn(() => {
+      if (
+        !process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+        !process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+      ) {
+        return null;
+      }
+      return {
+        auth: {
+          admin: {
+            listUsers: mockAdminListUsers,
+            createUser: mockAdminCreateUser,
+            updateUserById: mockAdminUpdateUserById,
+            getUserById: mockAdminGetUserById,
+          },
+        },
+      };
+    }),
+  };
+});
 
 import {
   acceptStaffInvitation,
@@ -14,6 +81,7 @@ import {
   loginWithCredentials,
   registerPublicAccount,
   resendVerificationCode,
+  resolveRequestSession,
   signSessionToken,
   updateRegisteredAccountStatus,
   verifyPassword,
@@ -51,10 +119,15 @@ function resetAuthGlobals() {
   delete process.env.YCS_ADMIN_PASSCODE;
   delete process.env.YCS_ADMIN_BOOTSTRAP_TOKEN;
   delete process.env.YCS_ADMIN_EMAIL;
+  delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+  delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 }
 
 describe("session-auth & API security enforcement", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetCurrentUser.mockResolvedValue(null);
     resetAuthGlobals();
   });
 
@@ -74,7 +147,7 @@ describe("session-auth & API security enforcement", () => {
       accountType: "candidate",
     });
     expect(reg.ok).toBe(true);
-    if (!reg.ok) return;
+    if (!reg.ok || !reg.token) return;
 
     const verified = verifySessionToken(reg.token);
     expect(verified?.email).toBe("ananya@example.org");
@@ -279,7 +352,7 @@ describe("session-auth & API security enforcement", () => {
 
     const resend = await resendVerificationCode(cleanReg.user.id, "test-ip");
     expect(resend.ok).toBe(true);
-    if (!resend.ok) return;
+    if (!resend.ok || !resend.otpForMailerOnly) return;
 
     const verified = await verifyUserEmailCode(
       cleanReg.user.id,
@@ -384,7 +457,7 @@ describe("session-auth & API security enforcement", () => {
       accountType: "candidate",
     });
     expect(reg.ok).toBe(true);
-    if (!reg.ok) return;
+    if (!reg.ok || !reg.otpForMailerOnly || !reg.token) return;
 
     await verifyUserEmailCode(reg.user.id, reg.otpForMailerOnly);
     await updateRegisteredAccountStatus(reg.user.id, "suspended");
@@ -421,7 +494,14 @@ describe("session-auth & API security enforcement", () => {
       accountType: "candidate",
     });
     expect(candAReg.ok && candBReg.ok).toBe(true);
-    if (!candAReg.ok || !candBReg.ok) return;
+    if (
+      !candAReg.ok ||
+      !candBReg.ok ||
+      !candAReg.otpForMailerOnly ||
+      !candBReg.otpForMailerOnly
+    ) {
+      return;
+    }
 
     const candA = await verifyUserEmailCode(candAReg.user.id, candAReg.otpForMailerOnly);
     const candB = await verifyUserEmailCode(candBReg.user.id, candBReg.otpForMailerOnly);
@@ -585,5 +665,133 @@ describe("session-auth & API security enforcement", () => {
     expect(
       adminJobsData.jobs.some((j) => j.title === "Confidential Security Director"),
     ).toBe(true);
+  });
+
+  it("uses Supabase Auth exclusively when configured and rejects legacy HMAC tokens", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test_key";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_service_role_test_key";
+    process.env.YCS_ADMIN_BOOTSTRAP_TOKEN = "BootstrapSecret#2026";
+    process.env.YCS_ADMIN_PASSCODE = "LegacyPasscodeIgnored#99";
+
+    mockAdminListUsers.mockResolvedValue({ data: { users: [] }, error: null });
+
+    const status = await getAuthSystemStatus();
+    expect(status.authProvider).toBe("supabase");
+    expect(status.supabaseConfigured).toBe(true);
+    expect(status.envPasscodeConfigured).toBe(false);
+    expect(status.requiresAdminBootstrap).toBe(true);
+
+    const sbCandUser = {
+      id: "11111111-1111-4111-8111-111111111111",
+      email: "sb-cand@example.org",
+      email_confirmed_at: null,
+      created_at: "2026-12-15T10:00:00.000Z",
+      user_metadata: {
+        full_name: "Supabase Candidate",
+        requested_account_type: "candidate",
+      },
+      app_metadata: {
+        ycs_role: "candidate",
+        account_status: "pending_verification",
+      },
+    } as unknown as User;
+
+    mockSbSignUp.mockResolvedValue({
+      data: { user: sbCandUser, session: null },
+      error: null,
+    });
+    mockAdminUpdateUserById.mockResolvedValue({
+      data: { user: sbCandUser },
+      error: null,
+    });
+
+    const reg = await registerPublicAccount({
+      email: "sb-cand@example.org",
+      fullName: "Supabase Candidate",
+      password: "Password#2026",
+      accountType: "candidate",
+    });
+    expect(mockSbSignUp).toHaveBeenCalledOnce();
+    expect(mockAdminUpdateUserById).toHaveBeenCalledOnce();
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) return;
+    expect(reg.otpForMailerOnly).toBeNull();
+    expect(reg.user.emailVerified).toBe(false);
+    expect(reg.user.accountStatus).toBe("pending_verification");
+
+    const sbVerifiedUser = {
+      ...sbCandUser,
+      email_confirmed_at: "2026-12-15T10:02:00.000Z",
+      app_metadata: {
+        ycs_role: "candidate",
+        account_status: "active",
+      },
+    } as unknown as User;
+    mockSbVerifyOtp.mockResolvedValue({
+      data: { user: sbVerifiedUser, session: { access_token: "sb_jwt_cand" } },
+      error: null,
+    });
+    mockAdminUpdateUserById.mockResolvedValue({
+      data: { user: sbVerifiedUser },
+      error: null,
+    });
+
+    const verified = await verifyUserEmailCode("sb-cand@example.org", "123456");
+    expect(mockSbVerifyOtp).toHaveBeenCalledWith({
+      email: "sb-cand@example.org",
+      token: "123456",
+      type: "signup",
+    });
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) return;
+    expect(verified.token).toBe("sb_jwt_cand");
+    expect(verified.user.accountStatus).toBe("active");
+
+    const legacyToken = signSessionToken(verified.user);
+    mockVerifyBearerJwt.mockResolvedValue(null);
+    const rejectedLegacy = await resolveRequestSession(
+      new NextRequest("http://localhost:3000/api/applications", {
+        headers: { Authorization: `Bearer ${legacyToken}` },
+      }),
+    );
+    expect(rejectedLegacy).toBeNull();
+
+    mockVerifyBearerJwt.mockResolvedValue({
+      ...sbVerifiedUser,
+      user_metadata: { full_name: "Attacker", requested_account_type: "admin" },
+    } as unknown as User);
+    const sbSession = await resolveRequestSession(
+      new NextRequest("http://localhost:3000/api/applications", {
+        headers: { Authorization: "Bearer sb_jwt_cand" },
+      }),
+    );
+    expect(sbSession?.role).toBe("candidate");
+
+    const sbAdminUser = {
+      id: "99999999-9999-4999-8999-999999999999",
+      email: "admin@ycs.example.org",
+      email_confirmed_at: "2026-12-15T10:05:00.000Z",
+      created_at: "2026-12-15T10:05:00.000Z",
+      user_metadata: { full_name: "YCS Admin" },
+      app_metadata: { ycs_role: "admin", account_status: "active" },
+    } as unknown as User;
+    mockAdminCreateUser.mockResolvedValue({ data: { user: sbAdminUser }, error: null });
+    mockSbSignInWithPassword.mockResolvedValue({
+      data: { user: sbAdminUser, session: { access_token: "sb_jwt_admin" } },
+      error: null,
+    });
+
+    const boot = await bootstrapFirstAdmin({
+      email: "admin@ycs.example.org",
+      fullName: "YCS Admin",
+      password: "AdminPassword#2026",
+      bootstrapToken: "BootstrapSecret#2026",
+    });
+    expect(mockAdminCreateUser).toHaveBeenCalledOnce();
+    expect(boot.ok).toBe(true);
+    if (!boot.ok) return;
+    expect(boot.user.role).toBe("admin");
+    expect(boot.token).toBe("sb_jwt_admin");
   });
 });

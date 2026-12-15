@@ -3,6 +3,19 @@ import 'server-only';
 import { Client, type QueryResultRow } from 'pg';
 import { createPrivateFunctionCaller } from './internal/private-function-caller';
 
+async function resolveHyperdriveConnectionString(): Promise<string | null> {
+  try {
+    const mod = await import('@opennextjs/cloudflare');
+    const context = mod.getCloudflareContext() as {
+      env?: { HYPERDRIVE_PRIVATE?: { connectionString?: string } };
+    };
+    const conn = context?.env?.HYPERDRIVE_PRIVATE?.connectionString?.trim();
+    return conn || null;
+  } catch {
+    return null;
+  }
+}
+
 function getNodeConnectionString(): string {
   const connectionString = process.env.YCS_DATABASE_URL;
 
@@ -36,10 +49,6 @@ function getNodeConnectionString(): string {
   return connectionString;
 }
 
-/**
- * Node.js deployment adapter. Cloudflare Workers must use the Hyperdrive
- * adapter in hyperdrive-private-functions.ts instead.
- */
 const callNodePrivateFunction = createPrivateFunctionCaller(
   () =>
     new Client({
@@ -55,10 +64,22 @@ export async function callPrivateFunction<Row extends QueryResultRow>(
   functionName: string,
   args: readonly unknown[] = [],
 ): Promise<Row[]> {
-  if (!process.env.YCS_DATABASE_URL) {
-    console.warn(
-      `[AI Studio] YCS_DATABASE_URL not configured — mocking ${functionName}`,
+  const hyperdriveConn = await resolveHyperdriveConnectionString();
+  if (hyperdriveConn) {
+    const callHyperdrivePrivateFunction = createPrivateFunctionCaller(
+      () =>
+        new Client({
+          connectionString: hyperdriveConn,
+          application_name: 'ycs-platform-hyperdrive',
+          connectionTimeoutMillis: 5_000,
+          statement_timeout: 10_000,
+          query_timeout: 12_000,
+        }),
     );
+    return callHyperdrivePrivateFunction<Row>(functionName, args);
+  }
+
+  if (!process.env.YCS_DATABASE_URL) {
     return [];
   }
 
@@ -66,7 +87,7 @@ export async function callPrivateFunction<Row extends QueryResultRow>(
     return await callNodePrivateFunction<Row>(functionName, args);
   } catch (error) {
     console.warn(
-      `[AI Studio] Database call failed for ${functionName} — returning mock empty result:`,
+      `Database call failed for ${functionName}:`,
       error instanceof Error ? error.message : error,
     );
     return [];

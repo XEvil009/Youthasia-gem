@@ -17,7 +17,11 @@ export async function POST(request: NextRequest) {
   });
   if (!result.ok) {
     return NextResponse.json(
-      { error: result.error },
+      {
+        error: result.error,
+        code: result.code,
+        email: result.email,
+      },
       {
         status: result.status,
         headers: result.retryAfterSeconds

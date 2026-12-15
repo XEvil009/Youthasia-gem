@@ -676,6 +676,18 @@ export function createEnquiry(input: {
     record.referenceCode,
     `Logged ${record.category} from ${record.name}.`,
   );
+  dispatchNotificationEvent({
+    eventType: "ENQUIRY_CONFIRMATION",
+    category: "SUPPORT",
+    priority: "normal",
+    title: `New ${record.category} (${record.referenceCode})`,
+    message: `${record.name} submitted an enquiry under ${record.category}.`,
+    relatedRef: record.referenceCode,
+    targetHref: "/portal?role=staff",
+    recipientRole: "staff",
+    recipientScopeLabel: record.email,
+    outboxSummary: `Logged enquiry ${record.referenceCode} from ${record.email}.`,
+  });
   return { ok: true, record };
 }
 
@@ -693,6 +705,18 @@ export function updateEnquiryStatus(
     target.referenceCode,
     `Marked enquiry ${target.referenceCode} as ${status}.`,
   );
+  dispatchNotificationEvent({
+    eventType: "ENQUIRY_STATUS_UPDATED",
+    category: "SUPPORT",
+    priority: status === "Responded" ? "normal" : "low",
+    title: `Enquiry ${target.referenceCode} — ${status}`,
+    message: `Staff marked enquiry ${target.referenceCode} (${target.category}) as ${status}.`,
+    relatedRef: target.referenceCode,
+    targetHref: "/portal?role=staff",
+    recipientRole: "staff",
+    recipientScopeLabel: target.email,
+    outboxSummary: `Updated enquiry ${target.referenceCode} status to ${status}.`,
+  });
   return target;
 }
 
@@ -823,6 +847,18 @@ export function createJobApplication(input: {
     record.referenceCode,
     `${record.candidateName} applied for "${record.jobTitle}".`,
   );
+  dispatchNotificationEvent({
+    eventType: "APPLICATION_SUBMITTED",
+    category: "RECRUITMENT",
+    priority: "normal",
+    title: `Application ${record.referenceCode} Received`,
+    message: `Your application for ${record.jobTitle} (${record.employerDisplay}) has been queued for recruiter screening.`,
+    relatedRef: record.referenceCode,
+    targetHref: "/portal?role=candidate",
+    recipientEmail: record.candidateEmail,
+    recipientScopeLabel: record.candidateEmail,
+    outboxSummary: `Sent application receipt notice for ${record.referenceCode}.`,
+  });
   return { ok: true, record };
 }
 

@@ -16,7 +16,15 @@ function AuthGatePanelInner({
   const searchParams = useSearchParams();
   const inviteParam = searchParams.get("invite") ?? "";
 
-  const { systemStatus, login, register, bootstrapAdmin, acceptInvite } = useAuth();
+  const {
+    systemStatus,
+    login,
+    register,
+    bootstrapAdmin,
+    acceptInvite,
+    verifyEmail,
+    resendVerification,
+  } = useAuth();
 
   const [tab, setTab] = useState<AuthTab>(
     inviteParam ? "accept-invite" : "login",
@@ -24,6 +32,8 @@ function AuthGatePanelInner({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [pendingOtpEmail, setPendingOtpEmail] = useState<string | null>(null);
+  const [pendingOtpCode, setPendingOtpCode] = useState("");
 
   // Sign In form
   const [loginEmail, setLoginEmail] = useState("");
@@ -57,21 +67,56 @@ function AuthGatePanelInner({
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
+    setPendingOtpEmail(null);
     setSubmitting(true);
     const res = await login(loginEmail, loginPassword);
     setSubmitting(false);
     if (!res.ok) {
       setErrorMsg(res.error);
+      if (res.verificationRequiredForEmail) {
+        setPendingOtpEmail(res.verificationRequiredForEmail);
+      }
       return;
     }
     setStatusMsg(`Signed in cleanly as ${res.user.fullName}.`);
     handleSuccessRedirect();
   };
 
+  const handlePendingOtpVerify = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!pendingOtpEmail) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setSubmitting(true);
+    const res = await verifyEmail(pendingOtpCode, pendingOtpEmail);
+    setSubmitting(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    setPendingOtpEmail(null);
+    setPendingOtpCode("");
+    setStatusMsg(`Email verified for ${res.user.email}. Opening workspace.`);
+    handleSuccessRedirect();
+  };
+
+  const handlePendingOtpResend = async () => {
+    if (!pendingOtpEmail) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const res = await resendVerification(pendingOtpEmail);
+    if (!res.ok) {
+      setErrorMsg(res.error ?? "Unable to resend verification email.");
+      return;
+    }
+    setStatusMsg(res.message ?? `Verification email resent to ${pendingOtpEmail}.`);
+  };
+
   const handleRegister = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
+    setPendingOtpEmail(null);
     setSubmitting(true);
     const res = await register({
       email: regEmail,
@@ -147,13 +192,13 @@ function AuthGatePanelInner({
         </div>
         <div>
           <p className="text-xs font-semibold tracking-wider text-[var(--ycs-color-warning)] uppercase">
-            Verified Session Gate
+            {systemStatus?.supabaseConfigured ? "Supabase Auth Gate" : "Verified Session Gate"}
           </p>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[var(--ycs-color-primary)] sm:text-3xl">
             YCS Portal Authentication
           </h1>
           <p className="mt-1 text-xs leading-relaxed text-[var(--ycs-color-muted)]">
-            Candidate, Employer, Staff, and Governance data is protected behind signed session verification and role checks.
+            Candidate, Employer, Staff, and Governance data is protected behind Supabase session verification and role checks.
           </p>
         </div>
       </div>
@@ -176,6 +221,7 @@ function AuthGatePanelInner({
                 setTab(item.id);
                 setErrorMsg(null);
                 setStatusMsg(null);
+                setPendingOtpEmail(null);
               }}
               className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 tab === item.id
@@ -198,8 +244,7 @@ function AuthGatePanelInner({
           >
             First-Run Admin Setup
           </button>{" "}
-          to claim governance access, or configure{" "}
-          <code className="font-mono-tabular">YCS_ADMIN_PASSCODE</code> in Settings.
+          to claim initial governance access.
         </div>
       )}
 
@@ -220,6 +265,44 @@ function AuthGatePanelInner({
         >
           {errorMsg}
         </div>
+      )}
+
+      {pendingOtpEmail && (
+        <form
+          onSubmit={handlePendingOtpVerify}
+          className="mt-4 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-warning)]/40 bg-amber-50/80 p-4 text-xs"
+        >
+          <p className="font-semibold text-[var(--ycs-color-primary)]">
+            Confirm {pendingOtpEmail} with your 6-digit code
+          </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <input
+              aria-label="6-digit verification code"
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              required
+              value={pendingOtpCode}
+              onChange={(e) => setPendingOtpCode(e.target.value)}
+              placeholder="6-digit code"
+              className="w-32 rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-white px-3 py-1.5 font-mono-tabular text-xs"
+            />
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-3.5 py-1.5 font-semibold text-white"
+            >
+              Verify Email
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePendingOtpResend()}
+              className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-white px-3.5 py-1.5 font-semibold text-[var(--ycs-color-primary)]"
+            >
+              Resend Code
+            </button>
+          </div>
+        </form>
       )}
 
       {/* TAB 1: SIGN IN */}
@@ -248,7 +331,7 @@ function AuthGatePanelInner({
               htmlFor="auth-login-pass"
               className="block font-semibold text-[var(--ycs-color-primary)]"
             >
-              Password or configured administrator passcode
+              Password
             </label>
             <input
               id="auth-login-pass"

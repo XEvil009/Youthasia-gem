@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
+import { useAuth } from "./auth-provider";
 import { CheckIcon } from "./icons";
 import { YcsMapsScope } from "./maps/google-maps-provider";
 import { PlaceLocationInput } from "./maps/place-location-input";
@@ -9,6 +10,7 @@ import { useWorkspaceStore } from "./workspace-store-provider";
 import type { JobApplicationRecord, YcsJob } from "@/modules/platform/types";
 
 export function JobApplyForm({ job }: { job: YcsJob }) {
+  const { authFetch } = useAuth();
   const { candidateProfile, applications, addApplicationRecord } = useWorkspaceStore();
 
   const existingApplication = applications.find(
@@ -58,7 +60,7 @@ export function JobApplyForm({ job }: { job: YcsJob }) {
 
     setSubmitting(true);
     try {
-      const response = await fetch("/api/applications", {
+      const response = await authFetch("/api/applications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

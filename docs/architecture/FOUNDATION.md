@@ -46,4 +46,4 @@ Excluded: database schema, migrations, live Supabase integration, authentication
 
 ## Compatibility note
 
-The package manifest currently uses the `latest` distribution tag because dependency versions must be resolved and locked in the target Termux environment at install time. The first successful install must create and commit `pnpm-lock.yaml`. Before production, review the resolved Next.js, React, Tailwind and Node versions for compatibility and security.
+The project locks dependencies with Bun via `bun.lock`. Run `bun install --frozen-lockfile` in CI and local environments, and review resolved Next.js, React, Tailwind, and Node versions before production release.

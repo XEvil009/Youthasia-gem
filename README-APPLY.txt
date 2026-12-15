@@ -17,14 +17,14 @@ to Supabase, execute SQL, deploy, or change Git history.
 
 3. Refresh dependencies and lockfile:
 
-   pnpm install --no-frozen-lockfile
+   bun install --frozen-lockfile
 
 4. Run checks:
 
-   pnpm lint
-   pnpm typecheck
-   pnpm test
-   pnpm build
+   bun run lint
+   bun run typecheck
+   bun run test
+   bun run build
 
 5. Run the disposable local PostgreSQL integration test only:
 
@@ -33,14 +33,14 @@ to Supabase, execute SQL, deploy, or change Git history.
    YCS_TEST_PG_USER=ycs_app_runtime \
    YCS_TEST_PG_HOST="$HOME/ycs-platform/.ycs-test/socket" \
    YCS_TEST_PG_PORT=55432 \
-   pnpm test -- src/lib/database/private-function-runner.integration.test.ts
+   bun run test -- src/lib/database/private-function-runner.integration.test.ts
 
    This test has a hard target guard for ycs_m3_b4 / ycs_app_runtime. Do not
    change that guard to point at Supabase or another non-disposable database.
 
 6. If Wrangler/workerd is supported in the current environment, try:
 
-   pnpm cf:build
+   bun run cf:build
 
    Android Termux may not support workerd's native runtime. A failure caused
    by the Android/Bionic environment is not proof that the adapter code is
@@ -52,5 +52,4 @@ to Supabase, execute SQL, deploy, or change Git history.
    source files or chat.
 
 The package.json change adds @opennextjs/cloudflare 1.20.19 and Wrangler
-4.170.0. The pnpm lockfile is intentionally regenerated on your Termux device
-with the project's pnpm version.
+4.170.0 using the committed `bun.lock` manifest.

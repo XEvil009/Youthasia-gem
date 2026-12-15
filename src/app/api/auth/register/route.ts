@@ -48,25 +48,27 @@ export async function POST(request: NextRequest) {
   );
   await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 
-  await dispatchTransactionalEmail({
-    recipientEmail: result.user.email,
-    eventType: "ACCOUNT_VERIFICATION_CODE",
-    category: "SECURITY",
-    targetRef: result.user.id,
-    recipientScope: result.user.email,
-    outboxSummary: `Dispatched verification code notice for ${result.user.email}.`,
-    template: {
-      kind: "account_verification",
-      recipientName: result.user.fullName,
-      verificationCode: result.otpForMailerOnly,
-    },
-  });
+  if (result.otpForMailerOnly) {
+    await dispatchTransactionalEmail({
+      recipientEmail: result.user.email,
+      eventType: "ACCOUNT_VERIFICATION_CODE",
+      category: "SECURITY",
+      targetRef: result.user.id,
+      recipientScope: result.user.email,
+      outboxSummary: `Dispatched verification code notice for ${result.user.email}.`,
+      template: {
+        kind: "account_verification",
+        recipientName: result.user.fullName,
+        verificationCode: result.otpForMailerOnly,
+      },
+    });
+  }
 
   return NextResponse.json(
     {
       user: result.user,
       token: result.token,
-      verificationRequired: true,
+      verificationRequired: !result.user.emailVerified,
     },
     { status: 201 },
   );

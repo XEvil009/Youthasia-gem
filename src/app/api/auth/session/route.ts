@@ -8,6 +8,7 @@ import {
 } from "@/lib/auth/session-auth";
 import { syncAuditLogsToPostgres } from "@/lib/database/ycs-repository";
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
+import { isSupabaseAuthConfigured } from "@/lib/supabase/admin";
 import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
 
 export async function GET(request: NextRequest) {
@@ -38,31 +39,43 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  let body: { code?: unknown; action?: unknown; email?: unknown };
+  try {
+    body = (await request.json()) as {
+      code?: unknown;
+      action?: unknown;
+      email?: unknown;
+    };
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  }
+
   const session = await resolveRequestSession(request);
-  if (!session) {
+  const providedEmail =
+    typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+
+  if (!session && !(isSupabaseAuthConfigured() && providedEmail)) {
     return NextResponse.json(
       { error: "Authentication required to verify email." },
       { status: 401 },
     );
   }
-  if (session.accountStatus === "suspended") {
+  if (session?.accountStatus === "suspended") {
     return NextResponse.json(
       { error: "This account is suspended." },
       { status: 403 },
     );
   }
 
-  let body: { code?: unknown; action?: unknown };
-  try {
-    body = (await request.json()) as { code?: unknown; action?: unknown };
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
-  }
-
   const clientIpKey = extractClientIpKey(request);
+  const targetIdentifier = isSupabaseAuthConfigured()
+    ? session?.email || providedEmail
+    : session!.sub;
+  const auditRole = session?.role ?? "candidate";
+  const auditTarget = session?.sub ?? targetIdentifier;
 
   if (body.action === "resend") {
-    const resend = await resendVerificationCode(session.sub, clientIpKey);
+    const resend = await resendVerificationCode(targetIdentifier, clientIpKey);
     if (!resend.ok) {
       return NextResponse.json(
         { error: resend.error },
@@ -75,24 +88,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await dispatchTransactionalEmail({
-      recipientEmail: resend.email,
-      eventType: "ACCOUNT_VERIFICATION_CODE_RESEND",
-      category: "SECURITY",
-      targetRef: session.sub,
-      recipientScope: resend.email,
-      outboxSummary: `Resent verification code to ${resend.email}.`,
-      template: {
-        kind: "account_verification",
-        recipientName: resend.fullName,
-        verificationCode: resend.otpForMailerOnly,
-      },
-    });
+    if (resend.otpForMailerOnly) {
+      await dispatchTransactionalEmail({
+        recipientEmail: resend.email,
+        eventType: "ACCOUNT_VERIFICATION_CODE_RESEND",
+        category: "SECURITY",
+        targetRef: auditTarget,
+        recipientScope: resend.email,
+        outboxSummary: `Resent verification code to ${resend.email}.`,
+        template: {
+          kind: "account_verification",
+          recipientName: resend.fullName,
+          verificationCode: resend.otpForMailerOnly,
+        },
+      });
+    }
 
     recordAuditEvent(
-      session.role,
+      auditRole,
       "EMAIL_VERIFICATION_RESENT",
-      session.sub,
+      auditTarget,
       `Dispatched fresh email verification code for ${resend.email}.`,
     );
     await syncAuditLogsToPostgres(getLatestAuditLogs(1));
@@ -111,7 +126,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = await verifyUserEmailCode(session.sub, code, clientIpKey);
+  const result = await verifyUserEmailCode(targetIdentifier, code, clientIpKey);
   if (!result.ok) {
     return NextResponse.json(
       { error: result.error },

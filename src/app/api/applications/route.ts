@@ -12,7 +12,10 @@ import {
   syncNotificationsToPostgres,
   syncOutboxEventsToPostgres,
 } from "@/lib/database/ycs-repository";
-import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
+import {
+  dispatchTransactionalEmail,
+  resolveEmailLocale,
+} from "@/lib/notifications/resend-mailer";
 import {
   createJobApplication,
   doesCandidateOwnApplication,
@@ -130,6 +133,26 @@ export async function POST(request: NextRequest) {
 
   await syncApplicationToPostgres(result.record);
   await syncAuditLogsToPostgres(getLatestAuditLogs(1));
+  await syncNotificationsToPostgres(getLatestNotifications(2));
+  await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+
+  await dispatchTransactionalEmail({
+    recipientEmail: result.record.candidateEmail,
+    eventType: "APPLICATION_SUBMITTED",
+    category: "RECRUITMENT",
+    targetRef: result.record.referenceCode,
+    recipientScope: result.record.candidateEmail,
+    outboxSummary: `Sent application confirmation for ${result.record.referenceCode}.`,
+    locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
+    template: {
+      kind: "application_submitted",
+      recipientName: result.record.candidateName,
+      referenceCode: result.record.referenceCode,
+      jobTitle: result.record.jobTitle,
+      employerDisplay: result.record.employerDisplay,
+    },
+    updateExistingOutboxByTargetRef: true,
+  });
 
   return NextResponse.json({ application: result.record }, { status: 201 });
 }
@@ -169,6 +192,11 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  const locale = resolveEmailLocale(
+    (body as { locale?: unknown }).locale,
+    request.headers.get("accept-language"),
+  );
+
   if (hasAllowedRole(session, ["staff", "admin"])) {
     const updated = updateApplicationStage(id, stage);
     if (updated) {
@@ -184,12 +212,15 @@ export async function PATCH(request: NextRequest) {
         targetRef: updated.referenceCode,
         recipientScope: updated.candidateEmail,
         outboxSummary: `Updated stage ${updated.stage} notice for ${updated.referenceCode}.`,
+        locale,
+        respectPreference: true,
         template: {
           kind: "application_stage",
           recipientName: updated.candidateName,
           referenceCode: updated.referenceCode,
           jobTitle: updated.jobTitle,
           stage: updated.stage,
+          employerDisplay: updated.employerDisplay,
         },
         updateExistingOutboxByTargetRef: true,
       });
@@ -221,6 +252,25 @@ export async function PATCH(request: NextRequest) {
       await syncAuditLogsToPostgres(getLatestAuditLogs(1));
       await syncNotificationsToPostgres(getLatestNotifications(2));
       await syncOutboxEventsToPostgres(getLatestOutboxEvents(2));
+
+      await dispatchTransactionalEmail({
+        recipientEmail: updated.candidateEmail,
+        eventType: "APPLICATION_STAGE_UPDATED",
+        category: "RECRUITMENT",
+        targetRef: updated.referenceCode,
+        recipientScope: updated.candidateEmail,
+        outboxSummary: `Sent withdrawal confirmation for ${updated.referenceCode}.`,
+        locale,
+        template: {
+          kind: "application_stage",
+          recipientName: updated.candidateName,
+          referenceCode: updated.referenceCode,
+          jobTitle: updated.jobTitle,
+          stage: updated.stage,
+          employerDisplay: updated.employerDisplay,
+        },
+        updateExistingOutboxByTargetRef: true,
+      });
     }
     return NextResponse.json({ application: updated });
   }

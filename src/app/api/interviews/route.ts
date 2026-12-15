@@ -8,7 +8,10 @@ import {
   syncNotificationsToPostgres,
   syncOutboxEventsToPostgres,
 } from "@/lib/database/ycs-repository";
-import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
+import {
+  dispatchTransactionalEmail,
+  resolveEmailLocale,
+} from "@/lib/notifications/resend-mailer";
 import {
   createInterview,
   doesCandidateOwnApplication,
@@ -107,6 +110,8 @@ export async function POST(request: NextRequest) {
       targetRef: result.record.referenceCode,
       recipientScope: linkedApp.candidateEmail,
       outboxSummary: `Sent interview invite notice for ${result.record.referenceCode}.`,
+      locale: resolveEmailLocale(body.locale, request.headers.get("accept-language")),
+      respectPreference: true,
       template: {
         kind: "interview_scheduled",
         recipientName: result.record.candidateName,

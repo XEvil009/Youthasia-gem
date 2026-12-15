@@ -3,11 +3,13 @@ import "server-only";
 import { syncOutboxEventToPostgres } from "@/lib/database/ycs-repository";
 import {
   appendEmailOutboxEvent,
+  getNotificationPreferences,
   updateOutboxEmailStatus,
 } from "@/modules/platform/store";
 import type {
   EmailDeliveryStatus,
   NotificationCategory,
+  NotificationPreferenceRecord,
   OutboxEventRecord,
 } from "@/modules/platform/types";
 
@@ -20,11 +22,19 @@ export type TransactionalEmailTemplate =
       verificationCode: string;
     }
   | {
+      kind: "application_submitted";
+      recipientName: string;
+      referenceCode: string;
+      jobTitle: string;
+      employerDisplay: string;
+    }
+  | {
       kind: "application_stage";
       recipientName: string;
       referenceCode: string;
       jobTitle: string;
       stage: string;
+      employerDisplay?: string;
     }
   | {
       kind: "interview_scheduled";
@@ -33,6 +43,19 @@ export type TransactionalEmailTemplate =
       jobTitle: string;
       scheduledAt: string;
       mode: string;
+    }
+  | {
+      kind: "enquiry_confirmation";
+      recipientName: string;
+      referenceCode: string;
+      category: string;
+    }
+  | {
+      kind: "enquiry_status_updated";
+      recipientName: string;
+      referenceCode: string;
+      category: string;
+      status: string;
     }
   | {
       kind: "invoice_issued";
@@ -62,6 +85,7 @@ const globalForMailer = globalThis as typeof globalThis & {
 
 const RATE_WINDOW_MS = 60_000;
 const MAX_EMAILS_PER_WINDOW = 5;
+const VALID_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function escapeEmailHtml(raw: string): string {
   return raw
@@ -70,6 +94,48 @@ export function escapeEmailHtml(raw: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function sanitizeHeaderText(raw: string): string {
+  return raw.replace(/[\r\n]+/g, " ").trim();
+}
+
+function sanitizeResendTagValue(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+  return cleaned.slice(0, 64) || "general";
+}
+
+export function resolveEmailLocale(
+  raw?: unknown,
+  acceptLanguage?: string | null,
+): TransactionalEmailLocale {
+  const candidate =
+    typeof raw === "string"
+      ? raw.trim().toLowerCase()
+      : (acceptLanguage ?? "").split(",")[0]?.trim().toLowerCase() ?? "";
+  if (candidate === "bn" || candidate.startsWith("bn-")) return "bn";
+  if (candidate === "hi" || candidate.startsWith("hi-")) return "hi";
+  return "en";
+}
+
+function isEmailCategoryEnabled(
+  prefs: NotificationPreferenceRecord,
+  category: NotificationCategory,
+): boolean {
+  switch (category) {
+    case "SECURITY":
+      return true;
+    case "RECRUITMENT":
+      return prefs.recruitmentUpdates;
+    case "HR":
+      return prefs.hrPayrollUpdates;
+    case "PAYROLL_FINANCE":
+      return prefs.billingNotices;
+    case "TRAINING":
+      return prefs.trainingNotices;
+    default:
+      return true;
+  }
 }
 
 export function checkRecipientEmailRateLimit(
@@ -102,6 +168,13 @@ export function renderTransactionalEmail(
         ? "यूथएशिया कंसल्टेंसी सर्विसेज (YCS)"
         : "Youthasia Consultancy Services (YCS)";
 
+  const footerLine =
+    locale === "bn"
+      ? "ইউথএশিয়া কনসালটেন্সি সার্ভিসেস · কলকাতা, পশ্চিমবঙ্গ"
+      : locale === "hi"
+        ? "यूथएशिया कंसल्टेंसी सर्विसेज · कोलकाता, पश्चिम बंगाल"
+        : "Youthasia Consultancy Services · Kolkata, West Bengal";
+
   let subject = "";
   let headline = "";
   let bodyLine = "";
@@ -109,30 +182,121 @@ export function renderTransactionalEmail(
 
   switch (template.kind) {
     case "account_verification": {
-      subject =
-        locale === "bn"
-          ? "YCS অ্যাকাউন্ট যাচাইকরণ কোড"
-          : locale === "hi"
-            ? "YCS खाता सत्यापन कोड"
-            : "YCS Portal Account Verification Code";
-      headline = `Hello ${template.recipientName},`;
-      bodyLine =
-        "Use the one-time verification code below inside the YCS Portal to confirm your email address:";
-      detailLine = `Verification Code: ${template.verificationCode}`;
+      if (locale === "bn") {
+        subject = "YCS অ্যাকাউন্ট যাচাইকরণ কোড";
+        headline = `নমস্কার ${template.recipientName},`;
+        bodyLine =
+          "আপনার ইমেইল যাচাই করতে YCS পোর্টালে নিচের ওয়ান-টাইম যাচাইকরণ কোডটি লিখুন:";
+        detailLine = `যাচাইকরণ কোড: ${template.verificationCode}`;
+      } else if (locale === "hi") {
+        subject = "YCS खाता सत्यापन कोड";
+        headline = `नमस्ते ${template.recipientName},`;
+        bodyLine =
+          "अपना ईमेल सत्यापित करने के लिए YCS पोर्टल में नीचे दिया गया वन-टाइम सत्यापन कोड दर्ज करें:";
+        detailLine = `सत्यापन कोड: ${template.verificationCode}`;
+      } else {
+        subject = "YCS Portal Account Verification Code";
+        headline = `Hello ${template.recipientName},`;
+        bodyLine =
+          "Use the one-time verification code below inside the YCS Portal to confirm your email address:";
+        detailLine = `Verification Code: ${template.verificationCode}`;
+      }
+      break;
+    }
+    case "application_submitted": {
+      if (locale === "bn") {
+        subject = `YCS আবেদন গৃহীত হয়েছে (${template.referenceCode})`;
+        headline = `নমস্কার ${template.recipientName},`;
+        bodyLine = `${template.employerDisplay}-এ ${template.jobTitle} পদের জন্য আপনার আবেদনটি সফলভাবে জমা হয়েছে এবং রিক্রুটার স্ক্রিনিংয়ের জন্য নথিভুক্ত হয়েছে।`;
+        detailLine = `আবেদন রেফারেন্স: ${template.referenceCode} · বর্তমান ধাপ: Submitted`;
+      } else if (locale === "hi") {
+        subject = `YCS आवेदन प्राप्त हुआ (${template.referenceCode})`;
+        headline = `नमस्ते ${template.recipientName},`;
+        bodyLine = `${template.employerDisplay} में ${template.jobTitle} पद के लिए आपका आवेदन सफलतापूर्वक प्राप्त हो गया है और रिक्रूटर स्क्रीनिंग के लिए पंजीकृत है।`;
+        detailLine = `आवेदन संदर्भ: ${template.referenceCode} · वर्तमान चरण: Submitted`;
+      } else {
+        subject = `YCS Application Received (${template.referenceCode}) — ${template.jobTitle}`;
+        headline = `Hello ${template.recipientName},`;
+        bodyLine = `Your application for ${template.jobTitle} at ${template.employerDisplay} has been received and queued for recruiter screening.`;
+        detailLine = `Reference: ${template.referenceCode} · Track progress in the YCS Candidate Portal.`;
+      }
       break;
     }
     case "application_stage": {
-      subject = `YCS Application Update (${template.referenceCode}): ${template.stage}`;
-      headline = `Hello ${template.recipientName},`;
-      bodyLine = `Your application for ${template.jobTitle} (${template.referenceCode}) has moved to stage: ${template.stage}.`;
-      detailLine = "Sign in to your YCS Candidate Portal to view updates.";
+      const orgSuffix = template.employerDisplay ? ` (${template.employerDisplay})` : "";
+      if (locale === "bn") {
+        subject = `YCS আবেদনের আপডেট (${template.referenceCode}): ${template.stage}`;
+        headline = `নমস্কার ${template.recipientName},`;
+        bodyLine = `${template.jobTitle}${orgSuffix} পদের জন্য আপনার আবেদন (${template.referenceCode}) এখন "${template.stage}" ধাপে রয়েছে।`;
+        detailLine = "বিস্তারিত আপডেট দেখতে YCS Candidate Portal-এ সাইন ইন করুন।";
+      } else if (locale === "hi") {
+        subject = `YCS आवेदन अपडेट (${template.referenceCode}): ${template.stage}`;
+        headline = `नमस्ते ${template.recipientName},`;
+        bodyLine = `${template.jobTitle}${orgSuffix} के लिए आपका आवेदन (${template.referenceCode}) अब "${template.stage}" चरण में है।`;
+        detailLine = "नवीनतम स्थिति देखने के लिए YCS Candidate Portal में साइन इन करें।";
+      } else {
+        subject = `YCS Application Update (${template.referenceCode}): ${template.stage}`;
+        headline = `Hello ${template.recipientName},`;
+        bodyLine = `Your application for ${template.jobTitle}${orgSuffix} (${template.referenceCode}) has moved to stage: ${template.stage}.`;
+        detailLine = "Sign in to your YCS Candidate Portal to view updates.";
+      }
       break;
     }
     case "interview_scheduled": {
-      subject = `YCS Interview Scheduled (${template.referenceCode})`;
-      headline = `Hello ${template.recipientName},`;
-      bodyLine = `An interview for ${template.jobTitle} is scheduled for ${template.scheduledAt} via ${template.mode}.`;
-      detailLine = `Reference: ${template.referenceCode}`;
+      if (locale === "bn") {
+        subject = `YCS সাক্ষাৎকার নির্ধারিত (${template.referenceCode})`;
+        headline = `নমস্কার ${template.recipientName},`;
+        bodyLine = `${template.jobTitle} পদের জন্য আপনার সাক্ষাৎকার ${template.scheduledAt} তারিখে ${template.mode} মাধ্যমে নির্ধারিত হয়েছে।`;
+        detailLine = `রেফারেন্স: ${template.referenceCode} · স্থানের বা লিঙ্কের তথ্য পোর্টালে দেখুন।`;
+      } else if (locale === "hi") {
+        subject = `YCS साक्षात्कार निर्धारित (${template.referenceCode})`;
+        headline = `नमस्ते ${template.recipientName},`;
+        bodyLine = `${template.jobTitle} के लिए आपका साक्षात्कार ${template.scheduledAt} को ${template.mode} के माध्यम से निर्धारित किया गया है।`;
+        detailLine = `संदर्भ: ${template.referenceCode} · विवरण YCS पोर्टल में देखें।`;
+      } else {
+        subject = `YCS Interview Scheduled (${template.referenceCode})`;
+        headline = `Hello ${template.recipientName},`;
+        bodyLine = `An interview for ${template.jobTitle} is scheduled for ${template.scheduledAt} via ${template.mode}.`;
+        detailLine = `Reference: ${template.referenceCode}`;
+      }
+      break;
+    }
+    case "enquiry_confirmation": {
+      if (locale === "bn") {
+        subject = `YCS অনুসন্ধান নিশ্চিতকরণ (${template.referenceCode})`;
+        headline = `নমস্কার ${template.recipientName},`;
+        bodyLine = `আমরা "${template.category}" বিভাগে আপনার অনুসন্ধানটি পেয়েছি। আমাদের সমন্বয়কারী দল শীঘ্রই আপনার সঙ্গে যোগাযোগ করবে।`;
+        detailLine = `অনুসন্ধান রেফারেন্স: ${template.referenceCode}`;
+      } else if (locale === "hi") {
+        subject = `YCS पूछताछ पुष्टि (${template.referenceCode})`;
+        headline = `नमस्ते ${template.recipientName},`;
+        bodyLine = `हमें "${template.category}" श्रेणी के अंतर्गत आपकी पूछताछ प्राप्त हो गई है। हमारी समन्वयक टीम शीघ्र ही आपसे संपर्क करेगी।`;
+        detailLine = `पूछताछ संदर्भ: ${template.referenceCode}`;
+      } else {
+        subject = `YCS Enquiry Confirmation (${template.referenceCode})`;
+        headline = `Hello ${template.recipientName},`;
+        bodyLine = `Thank you for contacting Youthasia Consultancy Services. Your ${template.category} enquiry has been logged for coordinator review.`;
+        detailLine = `Reference: ${template.referenceCode} · Standard response time: 1 business day.`;
+      }
+      break;
+    }
+    case "enquiry_status_updated": {
+      if (locale === "bn") {
+        subject = `YCS অনুসন্ধানের অবস্থা আপডেট (${template.referenceCode}): ${template.status}`;
+        headline = `নমস্কার ${template.recipientName},`;
+        bodyLine = `আপনার ${template.category} অনুসন্ধান (${template.referenceCode})-এর বর্তমান অবস্থা এখন: ${template.status}।`;
+        detailLine = `রেফারেন্স: ${template.referenceCode}`;
+      } else if (locale === "hi") {
+        subject = `YCS पूछताछ स्थिति अपडेट (${template.referenceCode}): ${template.status}`;
+        headline = `नमस्ते ${template.recipientName},`;
+        bodyLine = `आपकी ${template.category} पूछताछ (${template.referenceCode}) की स्थिति अब "${template.status}" है।`;
+        detailLine = `संदर्भ: ${template.referenceCode}`;
+      } else {
+        subject = `YCS Enquiry Update (${template.referenceCode}): ${template.status}`;
+        headline = `Hello ${template.recipientName},`;
+        bodyLine = `Your ${template.category} enquiry (${template.referenceCode}) status has been updated to: ${template.status}.`;
+        detailLine = `Reference: ${template.referenceCode} · Reply to this email or contact YCS Desk if further details are needed.`;
+      }
       break;
     }
     case "invoice_issued": {
@@ -160,19 +324,20 @@ export function renderTransactionalEmail(
     }
   }
 
+  const safeSubject = sanitizeHeaderText(subject);
   const text = `${brandHeader}\n\n${headline}\n${bodyLine}\n${detailLine}\n\nSupport: hr@youthasia.example.org`;
   const html = [
     `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#101D3A;border:1px solid #D9CFC0;padding:24px;background:#FFFFFF;">`,
     `<p style="margin:0 0 12px;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#8A6D1C;font-weight:700;">${escapeEmailHtml(brandHeader)}</p>`,
-    `<h2 style="margin:0 0 12px;font-size:18px;color:#101D3A;">${escapeEmailHtml(subject)}</h2>`,
+    `<h2 style="margin:0 0 12px;font-size:18px;color:#101D3A;">${escapeEmailHtml(safeSubject)}</h2>`,
     `<p style="margin:0 0 10px;font-size:14px;line-height:1.5;">${escapeEmailHtml(headline)}</p>`,
     `<p style="margin:0 0 12px;font-size:14px;line-height:1.5;">${escapeEmailHtml(bodyLine)}</p>`,
     `<p style="margin:0 0 18px;padding:12px;background:#F5F0E6;border:1px solid #D9CFC0;font-family:monospace;font-size:13px;font-weight:700;color:#101D3A;">${escapeEmailHtml(detailLine)}</p>`,
-    `<p style="margin:0;font-size:12px;color:#5A6275;">Youthasia Consultancy Services · Kolkata, West Bengal</p>`,
+    `<p style="margin:0;font-size:12px;color:#5A6275;">${escapeEmailHtml(footerLine)}</p>`,
     `</div>`,
   ].join("");
 
-  return { subject, text, html };
+  return { subject: safeSubject, text, html };
 }
 
 export async function dispatchTransactionalEmail(input: {
@@ -184,51 +349,71 @@ export async function dispatchTransactionalEmail(input: {
   outboxSummary: string;
   template: TransactionalEmailTemplate;
   locale?: TransactionalEmailLocale;
+  respectPreference?: boolean;
   updateExistingOutboxByTargetRef?: boolean;
 }): Promise<{
   emailDeliveryStatus: EmailDeliveryStatus;
   providerMessageId?: string;
   outboxEvent: OutboxEventRecord;
 }> {
-  const cleanEmail = input.recipientEmail.trim().toLowerCase();
-  const rateCheck = checkRecipientEmailRateLimit(cleanEmail);
+  const cleanEmail = sanitizeHeaderText(input.recipientEmail).toLowerCase();
   const apiKey = process.env.RESEND_API_KEY?.trim() ?? "";
   const fromAddress =
     process.env.YCS_EMAIL_FROM?.trim() ||
     "Youthasia Consultancy Services <notifications@ycs.org.in>";
+  const replyToRaw = process.env.YCS_REPLY_TO?.trim() ?? "";
+  const replyTo = VALID_EMAIL_RE.test(replyToRaw) ? replyToRaw : undefined;
 
   let emailDeliveryStatus: EmailDeliveryStatus = "QUEUED_FALLBACK";
   let providerMessageId: string | undefined;
 
-  if (!rateCheck.allowed) {
-    emailDeliveryStatus = "QUEUED_FALLBACK";
-  } else if (apiKey) {
-    const rendered = renderTransactionalEmail(input.template, input.locale ?? "en");
-    try {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: fromAddress,
-          to: [cleanEmail],
-          subject: rendered.subject,
-          html: rendered.html,
-          text: rendered.text,
-        }),
-      });
+  const preferenceOptedOut =
+    input.respectPreference === true &&
+    !isEmailCategoryEnabled(getNotificationPreferences(cleanEmail), input.category);
 
-      if (res.ok) {
-        const data = (await res.json()) as { id?: string };
-        emailDeliveryStatus = "SENT_RESEND";
-        providerMessageId = data.id;
-      } else {
+  if (preferenceOptedOut) {
+    emailDeliveryStatus = "NOT_APPLICABLE";
+  } else if (!VALID_EMAIL_RE.test(cleanEmail)) {
+    emailDeliveryStatus = "FAILED_RETRY";
+  } else {
+    const rateCheck = checkRecipientEmailRateLimit(cleanEmail);
+    if (!rateCheck.allowed) {
+      emailDeliveryStatus = "QUEUED_FALLBACK";
+    } else if (apiKey) {
+      const rendered = renderTransactionalEmail(input.template, input.locale ?? "en");
+      try {
+        const res = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: fromAddress,
+            to: [cleanEmail],
+            subject: rendered.subject,
+            html: rendered.html,
+            text: rendered.text,
+            ...(replyTo ? { reply_to: replyTo } : {}),
+            tags: [
+              { name: "event_type", value: sanitizeResendTagValue(input.eventType) },
+              { name: "category", value: sanitizeResendTagValue(input.category) },
+            ],
+          }),
+        });
+
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { id?: string };
+          emailDeliveryStatus = "SENT_RESEND";
+          if (typeof data.id === "string" && data.id.trim()) {
+            providerMessageId = data.id.trim();
+          }
+        } else {
+          emailDeliveryStatus = "FAILED_RETRY";
+        }
+      } catch {
         emailDeliveryStatus = "FAILED_RETRY";
       }
-    } catch {
-      emailDeliveryStatus = "FAILED_RETRY";
     }
   }
 
@@ -237,6 +422,11 @@ export async function dispatchTransactionalEmail(input: {
     outboxEvent = updateOutboxEmailStatus({
       targetRef: input.targetRef,
       emailDeliveryStatus,
+      ...(emailDeliveryStatus === "SENT_RESEND"
+        ? { deliveryStatus: "SENT_RESEND" }
+        : emailDeliveryStatus === "FAILED_RETRY"
+          ? { deliveryStatus: "FAILED_RETRY" }
+          : {}),
       ...(providerMessageId ? { providerMessageId } : {}),
     });
   }
@@ -248,7 +438,8 @@ export async function dispatchTransactionalEmail(input: {
       targetRef: input.targetRef,
       recipientScope: input.recipientScope,
       emailDeliveryStatus,
-      deliveryStatus: emailDeliveryStatus,
+      deliveryStatus:
+        emailDeliveryStatus === "NOT_APPLICABLE" ? "DELIVERED_IN_APP" : emailDeliveryStatus,
       ...(providerMessageId ? { providerMessageId } : {}),
       summary: input.outboxSummary,
     });

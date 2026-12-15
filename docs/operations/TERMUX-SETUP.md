@@ -4,14 +4,13 @@ This scaffold is intended to be initialized from Termux on Android. No desktop c
 
 ## 1. Install prerequisites
 
-Update Termux packages, then install Git, Node.js and pnpm using the current Termux package repositories and pnpm's official installation guidance.
+Update Termux packages, then install Git, Node.js, and Bun.
 
 Check:
 ```bash
 node --version
-npm --version
 git --version
-pnpm --version
+bun --version
 ```
 
 Node.js must satisfy the `engines.node` requirement in `package.json`.
@@ -29,13 +28,13 @@ cd ycs-platform
 
 If you extracted it elsewhere, change to that directory instead.
 
-## 3. Install dependencies and create the lockfile
+## 3. Install dependencies
 
 ```bash
-pnpm install
+bun install --frozen-lockfile
 ```
 
-This resolves the package manifest's `latest` tags and creates `pnpm-lock.yaml`. Review the resolved versions, then commit the lockfile so subsequent installs are reproducible.
+Dependencies are locked in `bun.lock` so installs remain reproducible across local workstations and CI.
 
 ## 4. Configure local environment
 
@@ -43,21 +42,21 @@ This resolves the package manifest's `latest` tags and creates `pnpm-lock.yaml`.
 cp .env.example .env.local
 ```
 
-The scaffold does not require live provider credentials to render its placeholder homepage. Do not paste secrets into chat or commit `.env.local`.
+Do not paste secrets into chat or commit `.env.local`.
 
 ## 5. Run checks
 
 ```bash
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm build
+bun run lint
+bun run typecheck
+bun run test
+bun run build
 ```
 
 ## 6. Start local development
 
 ```bash
-pnpm dev
+bun run dev
 ```
 
 Open `http://localhost:3000` in a browser on the same device.

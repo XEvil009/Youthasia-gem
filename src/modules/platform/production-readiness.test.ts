@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 import {
   createSignedDownloadToken,
@@ -8,8 +8,10 @@ import {
 } from "@/lib/storage/private-documents";
 import {
   checkRecipientEmailRateLimit,
+  dispatchTransactionalEmail,
   escapeEmailHtml,
   renderTransactionalEmail,
+  resolveEmailLocale,
 } from "@/lib/notifications/resend-mailer";
 import { verifyRazorpayWebhookSignature } from "@/lib/payments/razorpay";
 import {
@@ -20,7 +22,15 @@ import {
   getScopedDocumentById,
   listScopedNotifications,
   reconcileRazorpayWebhook,
+  updateNotificationPreferences,
 } from "./store";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  delete process.env.RESEND_API_KEY;
+  delete process.env.YCS_EMAIL_FROM;
+  delete process.env.YCS_REPLY_TO;
+});
 
 describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliation", () => {
   it("validates MIME/extension allowlists, path sanitization, and 10 MB limit", () => {
@@ -168,6 +178,138 @@ describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliat
       expect(checkRecipientEmailRateLimit(testEmail, 1_000_000).allowed).toBe(true);
     }
     expect(checkRecipientEmailRateLimit(testEmail, 1_000_000).allowed).toBe(false);
+  });
+
+  it("renders localized applicant and enquiry Resend templates and dispatches via Resend API", async () => {
+    expect(resolveEmailLocale(undefined, "bn-IN,bn;q=0.9")).toBe("bn");
+    expect(resolveEmailLocale("hi")).toBe("hi");
+    expect(resolveEmailLocale("fr")).toBe("en");
+
+    const appSubmitted = renderTransactionalEmail(
+      {
+        kind: "application_submitted",
+        recipientName: 'Ananya <b>Bose</b>',
+        referenceCode: "YCS-APP-2026-8801",
+        jobTitle: "Accounts Executive",
+        employerDisplay: "Eastern Digital Systems",
+      },
+      "en",
+    );
+    expect(appSubmitted.subject).toContain("YCS-APP-2026-8801");
+    expect(appSubmitted.html).not.toContain("<b>Bose</b>");
+    expect(appSubmitted.html).toContain("&lt;b&gt;Bose&lt;/b&gt;");
+
+    const enqConfirmation = renderTransactionalEmail(
+      {
+        kind: "enquiry_confirmation",
+        recipientName: "Rohan Das",
+        referenceCode: "YCS-ENQ-2026-4410",
+        category: "Employer Hiring Requirement",
+      },
+      "hi",
+    );
+    expect(enqConfirmation.subject).toContain("YCS-ENQ-2026-4410");
+    expect(enqConfirmation.text).toContain("Employer Hiring Requirement");
+
+    const enqStatus = renderTransactionalEmail(
+      {
+        kind: "enquiry_status_updated",
+        recipientName: "Rohan Das",
+        referenceCode: "YCS-ENQ-2026-4410",
+        category: "Employer Hiring Requirement",
+        status: "Responded",
+      },
+      "bn",
+    );
+    expect(enqStatus.subject).toContain("Responded");
+    expect(enqStatus.html).toContain("YCS-ENQ-2026-4410");
+
+    process.env.RESEND_API_KEY = "re_test_ycs_key_123";
+    process.env.YCS_EMAIL_FROM = "YCS Desk <desk@ycs.org.in>";
+    process.env.YCS_REPLY_TO = "support@ycs.org.in";
+
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ id: "re_msg_9911" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", mockFetch);
+
+    const dispatched = await dispatchTransactionalEmail({
+      recipientEmail: `applicant-${Date.now()}@example.org`,
+      eventType: "APPLICATION_SUBMITTED",
+      category: "RECRUITMENT",
+      targetRef: "YCS-APP-2026-8801",
+      recipientScope: "applicant@example.org",
+      outboxSummary: "Sent applicant receipt.",
+      template: {
+        kind: "application_submitted",
+        recipientName: "Ananya Bose",
+        referenceCode: "YCS-APP-2026-8801",
+        jobTitle: "Accounts Executive",
+        employerDisplay: "Eastern Digital Systems",
+      },
+    });
+
+    expect(dispatched.emailDeliveryStatus).toBe("SENT_RESEND");
+    expect(dispatched.providerMessageId).toBe("re_msg_9911");
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [fetchUrl, fetchInit] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(fetchUrl).toBe("https://api.resend.com/emails");
+    expect(fetchInit.headers).toMatchObject({
+      Authorization: "Bearer re_test_ycs_key_123",
+    });
+    const sentBody = JSON.parse(String(fetchInit.body)) as {
+      from: string;
+      reply_to?: string;
+      tags?: Array<{ name: string; value: string }>;
+    };
+    expect(sentBody.from).toBe("YCS Desk <desk@ycs.org.in>");
+    expect(sentBody.reply_to).toBe("support@ycs.org.in");
+    expect(sentBody.tags?.some((t) => t.name === "event_type" && t.value === "APPLICATION_SUBMITTED")).toBe(
+      true,
+    );
+
+    // Non-2xx from Resend falls back cleanly to FAILED_RETRY
+    mockFetch.mockResolvedValueOnce(new Response("Upstream error", { status: 502 }));
+    const failedDispatch = await dispatchTransactionalEmail({
+      recipientEmail: `enquirer-${Date.now()}@example.org`,
+      eventType: "ENQUIRY_CONFIRMATION",
+      category: "SUPPORT",
+      targetRef: "YCS-ENQ-2026-4410",
+      recipientScope: "enquirer@example.org",
+      outboxSummary: "Sent enquiry confirmation.",
+      template: {
+        kind: "enquiry_confirmation",
+        recipientName: "Rohan Das",
+        referenceCode: "YCS-ENQ-2026-4410",
+        category: "Employer Hiring Requirement",
+      },
+    });
+    expect(failedDispatch.emailDeliveryStatus).toBe("FAILED_RETRY");
+
+    // Opted-out recruitment updates skip Resend when respectPreference is true
+    const optOutEmail = `optedout-${Date.now()}@example.org`;
+    updateNotificationPreferences(optOutEmail, { recruitmentUpdates: false });
+    const optedOutDispatch = await dispatchTransactionalEmail({
+      recipientEmail: optOutEmail,
+      eventType: "APPLICATION_STAGE_UPDATED",
+      category: "RECRUITMENT",
+      targetRef: "YCS-APP-2026-8802",
+      recipientScope: optOutEmail,
+      outboxSummary: "Skipped stage update due to preference.",
+      respectPreference: true,
+      template: {
+        kind: "application_stage",
+        recipientName: "Opted Out User",
+        referenceCode: "YCS-APP-2026-8802",
+        jobTitle: "Operations Coordinator",
+        stage: "Shortlisted",
+      },
+    });
+    expect(optedOutDispatch.emailDeliveryStatus).toBe("NOT_APPLICABLE");
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it("verifies Razorpay webhook HMAC-SHA256 fail-closed and reconciles invoices idempotently", () => {
