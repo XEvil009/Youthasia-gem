@@ -1,10 +1,14 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { YCS_TRAINING_PROGRAMMES } from "@/modules/platform/data";
 import { EnquiryForm } from "./enquiry-form";
 import { CheckIcon } from "./icons";
 import { MediaFrame } from "./media-frame";
+import {
+  PublicFormCaptcha,
+  type PublicCaptchaFields,
+} from "./public-form-captcha";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
 type ModeFilter = "All" | "Classroom · Kolkata" | "Live Online" | "Blended";
@@ -26,9 +30,20 @@ export function TrainingDirectory() {
   const [learnerEmail, setLearnerEmail] = useState(candidateProfile.email);
   const [learnerPhone, setLearnerPhone] = useState(candidateProfile.phone);
   const [city, setCity] = useState(candidateProfile.city);
+  const [captchaFields, setCaptchaFields] = useState<PublicCaptchaFields>({
+    captchaToken: "",
+    captchaAnswer: "",
+    websiteUrl: "",
+    ready: false,
+  });
+  const [captchaRefresh, setCaptchaRefresh] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
+
+  const handleCaptchaChange = useCallback((fields: PublicCaptchaFields) => {
+    setCaptchaFields(fields);
+  }, []);
 
   const visible =
     mode === "All"
@@ -48,6 +63,10 @@ export function TrainingDirectory() {
   const handleRegistrationSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!captchaFields.ready) {
+      setErrorMsg("Please complete the human verification check before submitting.");
+      return;
+    }
     setSubmitting(true);
     const result = await registerForTraining({
       programmeId: selectedProgrammeId,
@@ -55,8 +74,12 @@ export function TrainingDirectory() {
       learnerEmail,
       learnerPhone,
       city,
+      captchaToken: captchaFields.captchaToken,
+      captchaAnswer: captchaFields.captchaAnswer,
+      websiteUrl: captchaFields.websiteUrl,
     });
     setSubmitting(false);
+    setCaptchaRefresh((n) => n + 1);
     if (!result.ok) {
       setErrorMsg(result.error);
       return;
@@ -307,6 +330,11 @@ export function TrainingDirectory() {
                   />
                 </div>
               </div>
+
+              <PublicFormCaptcha
+                refreshSignal={captchaRefresh}
+                onChange={handleCaptchaChange}
+              />
 
               <button
                 type="submit"

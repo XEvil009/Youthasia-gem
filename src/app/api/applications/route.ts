@@ -16,6 +16,7 @@ import {
   dispatchTransactionalEmail,
   resolveEmailLocale,
 } from "@/lib/notifications/resend-mailer";
+import { guardPublicFormSubmission } from "@/lib/security/public-form-guard";
 import {
   captureWorkspaceSnapshot,
   createJobApplication,
@@ -105,35 +106,66 @@ export async function POST(request: NextRequest) {
   }
 
   const session = await resolveRequestSession(request);
-  if (session) {
-    if (
-      session.accountStatus === "suspended" ||
-      !session.emailVerified ||
-      session.accountStatus === "pending_verification"
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Verify your email address before applying from a signed-in account.",
-          code: "EMAIL_VERIFICATION_REQUIRED",
-        },
-        { status: 403 },
-      );
-    }
-  } else {
-    const rawEmail =
-      typeof body.candidateEmail === "string"
+  const sessionVerified = Boolean(
+    session &&
+      session.accountStatus !== "suspended" &&
+      session.emailVerified &&
+      session.accountStatus !== "pending_verification",
+  );
+
+  if (session && !sessionVerified) {
+    return NextResponse.json(
+      {
+        error:
+          "Verify your email address before applying from a signed-in account.",
+        code: "EMAIL_VERIFICATION_REQUIRED",
+      },
+      { status: 403 },
+    );
+  }
+
+  const rawEmail =
+    session && session.role === "candidate"
+      ? session.email
+      : typeof body.candidateEmail === "string"
         ? body.candidateEmail.trim().toLowerCase()
         : "";
-    if (rawEmail && (await isEmailRegistered(rawEmail))) {
-      return NextResponse.json(
-        {
-          error:
-            "An account already exists for this email address. Please sign in and verify your email to apply.",
-        },
-        { status: 409 },
-      );
+
+  let guard: Awaited<ReturnType<typeof guardPublicFormSubmission>>;
+  try {
+    guard = await guardPublicFormSubmission({
+      request,
+      formKey: "application",
+      body,
+      submitterEmail: rawEmail || undefined,
+      sessionVerified,
+    });
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
     }
+    throw error;
+  }
+  if (!guard.ok) {
+    return NextResponse.json(
+      { error: guard.error },
+      {
+        status: guard.status,
+        headers: guard.retryAfterSeconds
+          ? { "Retry-After": String(guard.retryAfterSeconds) }
+          : undefined,
+      },
+    );
+  }
+
+  if (!session && rawEmail && (await isEmailRegistered(rawEmail))) {
+    return NextResponse.json(
+      {
+        error:
+          "An account already exists for this email address. Please sign in and verify your email to apply.",
+      },
+      { status: 409 },
+    );
   }
 
   try {

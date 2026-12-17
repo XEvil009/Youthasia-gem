@@ -1,11 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { useAuth } from "./auth-provider";
 import { CheckIcon } from "./icons";
 import { YcsMapsScope } from "./maps/google-maps-provider";
 import { PlaceLocationInput } from "./maps/place-location-input";
+import {
+  PublicFormCaptcha,
+  type PublicCaptchaFields,
+} from "./public-form-captcha";
 import { useWorkspaceStore } from "./workspace-store-provider";
 import type { JobApplicationRecord, YcsJob } from "@/modules/platform/types";
 
@@ -29,11 +33,22 @@ export function JobApplyForm({ job }: { job: YcsJob }) {
     `${candidateProfile.headline}. Relevant skills and project delivery aligned with ${job.title}.`,
   );
   const [consentAccepted, setConsentAccepted] = useState(false);
+  const [captchaFields, setCaptchaFields] = useState<PublicCaptchaFields>({
+    captchaToken: "",
+    captchaAnswer: "",
+    websiteUrl: "",
+    ready: false,
+  });
+  const [captchaRefresh, setCaptchaRefresh] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [submittedRecord, setSubmittedRecord] = useState<JobApplicationRecord | null>(
     null,
   );
+
+  const handleCaptchaChange = useCallback((fields: PublicCaptchaFields) => {
+    setCaptchaFields(fields);
+  }, []);
 
   const activeRecord = submittedRecord ?? existingApplication ?? null;
 
@@ -57,6 +72,10 @@ export function JobApplyForm({ job }: { job: YcsJob }) {
       setErrorMessage("Please accept candidate data consent before applying.");
       return;
     }
+    if (!captchaFields.ready) {
+      setErrorMessage("Please complete the human verification check before submitting.");
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -73,6 +92,9 @@ export function JobApplyForm({ job }: { job: YcsJob }) {
           noticePeriod,
           cvSummary,
           consentAccepted,
+          captchaToken: captchaFields.captchaToken,
+          captchaAnswer: captchaFields.captchaAnswer,
+          websiteUrl: captchaFields.websiteUrl,
         }),
       });
       const payload = (await response.json()) as {
@@ -81,6 +103,7 @@ export function JobApplyForm({ job }: { job: YcsJob }) {
       };
 
       if (!response.ok || !payload.application) {
+        setCaptchaRefresh((n) => n + 1);
         setErrorMessage(
           payload.error ?? "Unable to submit application. Please check your details.",
         );
@@ -90,6 +113,7 @@ export function JobApplyForm({ job }: { job: YcsJob }) {
       addApplicationRecord(payload.application);
       setSubmittedRecord(payload.application);
     } catch {
+      setCaptchaRefresh((n) => n + 1);
       setErrorMessage("Network error while submitting application. Please try again.");
     } finally {
       setSubmitting(false);
@@ -297,6 +321,11 @@ export function JobApplyForm({ job }: { job: YcsJob }) {
             I authorize YCS to review my profile and share relevant application details with the verified hiring organization for this role.
           </label>
         </div>
+
+        <PublicFormCaptcha
+          refreshSignal={captchaRefresh}
+          onChange={handleCaptchaChange}
+        />
 
         <button
           type="submit"

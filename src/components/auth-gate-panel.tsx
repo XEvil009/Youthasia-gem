@@ -5,7 +5,12 @@ import { Suspense, useState, type FormEvent } from "react";
 import { useAuth } from "./auth-provider";
 import { CheckIcon, LockIcon } from "./icons";
 
-type AuthTab = "login" | "register" | "claim-admin" | "accept-invite";
+type AuthTab =
+  | "login"
+  | "forgot-password"
+  | "register"
+  | "claim-admin"
+  | "accept-invite";
 
 function AuthGatePanelInner({
   redirectOnSuccess = false,
@@ -15,10 +20,14 @@ function AuthGatePanelInner({
   const router = useRouter();
   const searchParams = useSearchParams();
   const inviteParam = searchParams.get("invite") ?? "";
+  const tabParam = searchParams.get("tab") ?? "";
 
   const {
     systemStatus,
     login,
+    verifyMfaChallenge,
+    requestPasswordReset,
+    resetPassword,
     register,
     bootstrapAdmin,
     acceptInvite,
@@ -27,7 +36,11 @@ function AuthGatePanelInner({
   } = useAuth();
 
   const [tab, setTab] = useState<AuthTab>(
-    inviteParam ? "accept-invite" : "login",
+    inviteParam
+      ? "accept-invite"
+      : tabParam === "reset"
+        ? "forgot-password"
+        : "login",
   );
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -35,9 +48,18 @@ function AuthGatePanelInner({
   const [pendingOtpEmail, setPendingOtpEmail] = useState<string | null>(null);
   const [pendingOtpCode, setPendingOtpCode] = useState("");
 
-  // Sign In form
+  // Sign In & MFA step-2 state
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
+  const [mfaEmail, setMfaEmail] = useState<string>("");
+  const [mfaCode, setMfaCode] = useState("");
+
+  // Forgot Password state
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetRequested, setResetRequested] = useState(false);
+  const [resetCode, setResetCode] = useState("");
+  const [resetNewPassword, setResetNewPassword] = useState("");
 
   // Registration form
   const [regType, setRegType] = useState<"candidate" | "employer">("candidate");
@@ -72,6 +94,13 @@ function AuthGatePanelInner({
     const res = await login(loginEmail, loginPassword);
     setSubmitting(false);
     if (!res.ok) {
+      if (res.mfaChallengeToken) {
+        setMfaChallengeToken(res.mfaChallengeToken);
+        setMfaEmail(res.mfaEmail ?? loginEmail.trim().toLowerCase());
+        setMfaCode("");
+        setStatusMsg("Password verified. Enter your authenticator or recovery code.");
+        return;
+      }
       setErrorMsg(res.error);
       if (res.verificationRequiredForEmail) {
         setPendingOtpEmail(res.verificationRequiredForEmail);
@@ -80,6 +109,71 @@ function AuthGatePanelInner({
     }
     setStatusMsg(`Signed in cleanly as ${res.user.fullName}.`);
     handleSuccessRedirect();
+  };
+
+  const handleMfaVerify = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!mfaChallengeToken) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setSubmitting(true);
+    const res = await verifyMfaChallenge(mfaChallengeToken, mfaCode);
+    setSubmitting(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    setMfaChallengeToken(null);
+    setMfaCode("");
+    setStatusMsg(
+      res.usedRecoveryCode
+        ? `Signed in with single-use backup code as ${res.user.fullName}.`
+        : `Two-factor authentication verified. Signed in as ${res.user.fullName}.`,
+    );
+    handleSuccessRedirect();
+  };
+
+  const handleRequestReset = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setSubmitting(true);
+    const res = await requestPasswordReset(resetEmail);
+    setSubmitting(false);
+    if (!res.ok) {
+      setErrorMsg(res.error ?? "Unable to request password reset.");
+      return;
+    }
+    setResetRequested(true);
+    setStatusMsg(
+      res.message ??
+        "If an active account matches this email, a 6-digit reset code has been sent.",
+    );
+  };
+
+  const handleCompleteReset = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setSubmitting(true);
+    const res = await resetPassword({
+      email: resetEmail,
+      code: resetCode,
+      newPassword: resetNewPassword,
+    });
+    setSubmitting(false);
+    if (!res.ok) {
+      setErrorMsg(res.error ?? "Unable to update password.");
+      return;
+    }
+    setResetCode("");
+    setResetNewPassword("");
+    setResetRequested(false);
+    setLoginEmail(resetEmail);
+    setTab("login");
+    setStatusMsg(
+      res.message ?? "Password updated cleanly. Sign in with your new credentials.",
+    );
   };
 
   const handlePendingOtpVerify = async (e: FormEvent<HTMLFormElement>) => {
@@ -176,6 +270,7 @@ function AuthGatePanelInner({
   const tabs: { id: AuthTab; label: string; visible: boolean }[] = [
     { id: "login", label: "Sign In", visible: true },
     { id: "register", label: "Create Account", visible: true },
+    { id: "forgot-password", label: "Reset Password", visible: true },
     {
       id: "claim-admin",
       label: "First-Run Admin Setup",
@@ -198,7 +293,7 @@ function AuthGatePanelInner({
             YCS Portal Authentication
           </h1>
           <p className="mt-1 text-xs leading-relaxed text-[var(--ycs-color-muted)]">
-            Candidate, Employer, Staff, and Governance data is protected behind Supabase session verification and role checks.
+            Candidate, Employer, Staff, and Governance data is protected behind verified sessions, role isolation, and multi-factor authentication.
           </p>
         </div>
       </div>
@@ -222,6 +317,7 @@ function AuthGatePanelInner({
                 setErrorMsg(null);
                 setStatusMsg(null);
                 setPendingOtpEmail(null);
+                setMfaChallengeToken(null);
               }}
               className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 tab === item.id
@@ -305,8 +401,8 @@ function AuthGatePanelInner({
         </form>
       )}
 
-      {/* TAB 1: SIGN IN */}
-      {tab === "login" && (
+      {/* TAB 1: SIGN IN (+ MFA Step 2) */}
+      {tab === "login" && !mfaChallengeToken && (
         <form onSubmit={handleLogin} className="mt-6 space-y-4 text-xs">
           <div>
             <label
@@ -327,12 +423,26 @@ function AuthGatePanelInner({
             />
           </div>
           <div>
-            <label
-              htmlFor="auth-login-pass"
-              className="block font-semibold text-[var(--ycs-color-primary)]"
-            >
-              Password
-            </label>
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="auth-login-pass"
+                className="block font-semibold text-[var(--ycs-color-primary)]"
+              >
+                Password
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetEmail(loginEmail);
+                  setErrorMsg(null);
+                  setStatusMsg(null);
+                  setTab("forgot-password");
+                }}
+                className="text-[11px] font-semibold text-[var(--ycs-color-primary)] underline underline-offset-4 hover:opacity-80"
+              >
+                Forgot password?
+              </button>
+            </div>
             <input
               id="auth-login-pass"
               type="password"
@@ -352,6 +462,154 @@ function AuthGatePanelInner({
             {submitting ? "Verifying session..." : "Sign In to Workspace"}
           </button>
         </form>
+      )}
+
+      {tab === "login" && mfaChallengeToken && (
+        <form onSubmit={handleMfaVerify} className="mt-6 space-y-4 text-xs">
+          <div className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-4">
+            <p className="font-semibold text-[var(--ycs-color-primary)]">
+              Two-Factor Authentication Required
+            </p>
+            <p className="mt-1 text-[11px] text-[var(--ycs-color-muted)]">
+              Enter the 6-digit code from your authenticator app or a single-use recovery code for{" "}
+              <span className="font-semibold text-[var(--ycs-color-primary)]">
+                {mfaEmail}
+              </span>
+              .
+            </p>
+          </div>
+          <div>
+            <label
+              htmlFor="auth-mfa-code"
+              className="block font-semibold text-[var(--ycs-color-primary)]"
+            >
+              Authenticator code or backup recovery code
+            </label>
+            <input
+              id="auth-mfa-code"
+              type="text"
+              required
+              autoComplete="one-time-code"
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value)}
+              placeholder="e.g. 482910 or AB12-CD34"
+              className="mt-1.5 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3.5 py-2.5 font-mono-tabular text-sm"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="flex-1 rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] disabled:opacity-60"
+            >
+              {submitting ? "Verifying MFA..." : "Verify & Open Workspace"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMfaChallengeToken(null);
+                setMfaCode("");
+                setErrorMsg(null);
+                setStatusMsg(null);
+              }}
+              className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-white px-4 py-2.5 text-xs font-semibold text-[var(--ycs-color-primary)]"
+            >
+              Back
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* TAB: FORGOT / RESET PASSWORD */}
+      {tab === "forgot-password" && (
+        <div className="mt-6 space-y-5 text-xs">
+          <form onSubmit={handleRequestReset} className="space-y-4">
+            <p className="text-[var(--ycs-color-muted)]">
+              Enter your registered email address to receive a time-limited 6-digit password reset code.
+            </p>
+            <div>
+              <label
+                htmlFor="auth-reset-email"
+                className="block font-semibold text-[var(--ycs-color-primary)]"
+              >
+                Registered email address
+              </label>
+              <input
+                id="auth-reset-email"
+                type="email"
+                required
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                placeholder="name@example.org"
+                className="mt-1.5 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3.5 py-2.5 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-primary)] bg-white px-4 py-2 text-xs font-semibold text-[var(--ycs-color-primary)] hover:bg-[var(--ycs-color-surface)] disabled:opacity-60"
+            >
+              {submitting ? "Sending reset code..." : "Send 6-Digit Reset Code"}
+            </button>
+          </form>
+
+          {(resetRequested || resetEmail.trim().length > 0) && (
+            <form
+              onSubmit={handleCompleteReset}
+              className="space-y-4 border-t border-[var(--ycs-color-border)] pt-5"
+            >
+              <p className="font-semibold text-[var(--ycs-color-primary)]">
+                Enter your 6-digit reset code and new password
+              </p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="auth-reset-code"
+                    className="block font-semibold text-[var(--ycs-color-primary)]"
+                  >
+                    6-digit security code
+                  </label>
+                  <input
+                    id="auth-reset-code"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value)}
+                    placeholder="123456"
+                    className="mt-1.5 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3.5 py-2 font-mono-tabular text-sm"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="auth-reset-pass"
+                    className="block font-semibold text-[var(--ycs-color-primary)]"
+                  >
+                    New password (min 8 chars)
+                  </label>
+                  <input
+                    id="auth-reset-pass"
+                    type="password"
+                    minLength={8}
+                    required
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    placeholder="New strong password"
+                    className="mt-1.5 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3.5 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] disabled:opacity-60"
+              >
+                {submitting ? "Updating password..." : "Reset Password & Return to Sign In"}
+              </button>
+            </form>
+          )}
+        </div>
       )}
 
       {/* TAB 2: PUBLIC SELF-REGISTRATION */}
@@ -469,7 +727,9 @@ function AuthGatePanelInner({
             disabled={submitting}
             className="w-full rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] disabled:opacity-60"
           >
-            {submitting ? "Creating account..." : `Register ${regType === "employer" ? "Employer" : "Candidate"} Account`}
+            {submitting
+              ? "Creating account..."
+              : `Register ${regType === "employer" ? "Employer" : "Candidate"} Account`}
           </button>
         </form>
       )}
@@ -557,7 +817,9 @@ function AuthGatePanelInner({
             disabled={submitting}
             className="w-full rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] disabled:opacity-60"
           >
-            {submitting ? "Claiming governance access..." : "Claim Initial Administrator Account"}
+            {submitting
+              ? "Claiming governance access..."
+              : "Claim Initial Administrator Account"}
           </button>
         </form>
       )}
@@ -626,7 +888,9 @@ function AuthGatePanelInner({
             disabled={submitting}
             className="w-full rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] disabled:opacity-60"
           >
-            {submitting ? "Activating staff coordinator..." : "Accept Staff Invitation"}
+            {submitting
+              ? "Activating staff coordinator..."
+              : "Accept Staff Invitation"}
           </button>
         </form>
       )}

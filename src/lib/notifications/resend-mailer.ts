@@ -22,6 +22,11 @@ export type TransactionalEmailTemplate =
       verificationCode: string;
     }
   | {
+      kind: "password_reset";
+      recipientName: string;
+      resetCode: string;
+    }
+  | {
       kind: "application_submitted";
       recipientName: string;
       referenceCode: string;
@@ -200,6 +205,28 @@ export function renderTransactionalEmail(
         bodyLine =
           "Use the one-time verification code below inside the YCS Portal to confirm your email address:";
         detailLine = `Verification Code: ${template.verificationCode}`;
+      }
+      break;
+    }
+    case "password_reset": {
+      if (locale === "bn") {
+        subject = "YCS পাসওয়ার্ড রিসেট কোড";
+        headline = `নমস্কার ${template.recipientName},`;
+        bodyLine =
+          "আপনার YCS পোর্টালের পাসওয়ার্ড রিসেট করতে নিচের ৬-অঙ্কের কোডটি ব্যবহার করুন (১৫ মিনিটের জন্য বৈধ)। আপনি অনুরোধ না করলে এই ইমেইলটি উপেক্ষা করুন।";
+        detailLine = `পাসওয়ার্ড রিসেট কোড: ${template.resetCode}`;
+      } else if (locale === "hi") {
+        subject = "YCS पासवर्ड रीसेट कोड";
+        headline = `नमस्ते ${template.recipientName},`;
+        bodyLine =
+          "अपना YCS पोर्टल पासवर्ड रीसेट करने के लिए नीचे दिए गए 6-अंकीय कोड का उपयोग करें (15 मिनट के लिए मान्य)। यदि आपने यह अनुरोध नहीं किया है तो इस ईमेल को अनदेखा करें।";
+        detailLine = `पासवर्ड रीसेट कोड: ${template.resetCode}`;
+      } else {
+        subject = "YCS Portal Password Reset Code";
+        headline = `Hello ${template.recipientName},`;
+        bodyLine =
+          "Use the 6-digit security code below inside the YCS Portal to reset your password (expires in 15 minutes). Ignore this message if you did not request a reset.";
+        detailLine = `Password Reset Code: ${template.resetCode}`;
       }
       break;
     }

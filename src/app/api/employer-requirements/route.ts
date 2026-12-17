@@ -9,8 +9,10 @@ import {
 import {
   databaseErrorResponse,
   hydrateDomainsFromPostgres,
+  isDatabasePersistenceError,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
+import { guardPublicFormSubmission } from "@/lib/security/public-form-guard";
 import {
   captureWorkspaceSnapshot,
   createEmployerRequirement,
@@ -100,6 +102,41 @@ export async function POST(request: NextRequest) {
   }
 
   const session = await resolveRequestSession(request);
+  const sessionVerified = Boolean(
+    session &&
+      session.emailVerified &&
+      session.accountStatus !== "suspended" &&
+      session.accountStatus !== "pending_verification",
+  );
+
+  let guard: Awaited<ReturnType<typeof guardPublicFormSubmission>>;
+  try {
+    guard = await guardPublicFormSubmission({
+      request,
+      formKey: "employer_requirement",
+      body,
+      submitterEmail:
+        typeof body.contactEmail === "string" ? body.contactEmail : session?.email,
+      sessionVerified,
+    });
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
+    }
+    throw error;
+  }
+  if (!guard.ok) {
+    return NextResponse.json(
+      { error: guard.error },
+      {
+        status: guard.status,
+        headers: guard.retryAfterSeconds
+          ? { "Retry-After": String(guard.retryAfterSeconds) }
+          : undefined,
+      },
+    );
+  }
+
   let organizationId: string;
   let organizationName = body.organizationName;
 

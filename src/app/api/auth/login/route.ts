@@ -33,6 +33,9 @@ export async function POST(request: NextRequest) {
         error: result.error,
         code: result.code,
         email: result.email,
+        ...(result.mfaChallengeToken
+          ? { mfaChallengeToken: result.mfaChallengeToken }
+          : {}),
       },
       {
         status: result.status,

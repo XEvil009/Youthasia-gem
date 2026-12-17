@@ -1,7 +1,12 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
+import { useAuth } from "./auth-provider";
 import { CheckIcon } from "./icons";
+import {
+  PublicFormCaptcha,
+  type PublicCaptchaFields,
+} from "./public-form-captcha";
 import { useWorkspaceStore } from "./workspace-store-provider";
 import type { EnquiryCategory, EnquiryRecord } from "@/modules/platform/types";
 
@@ -19,6 +24,7 @@ export function EnquiryForm({
 }: {
   defaultCategory?: EnquiryCategory;
 }) {
+  const { authFetch } = useAuth();
   const { addEnquiryRecord } = useWorkspaceStore();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -26,9 +32,20 @@ export function EnquiryForm({
   const [category, setCategory] = useState<EnquiryCategory>(defaultCategory);
   const [message, setMessage] = useState("");
   const [consentAccepted, setConsentAccepted] = useState(false);
+  const [captchaFields, setCaptchaFields] = useState<PublicCaptchaFields>({
+    captchaToken: "",
+    captchaAnswer: "",
+    websiteUrl: "",
+    ready: false,
+  });
+  const [captchaRefresh, setCaptchaRefresh] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [submittedRecord, setSubmittedRecord] = useState<EnquiryRecord | null>(null);
+
+  const handleCaptchaChange = useCallback((fields: PublicCaptchaFields) => {
+    setCaptchaFields(fields);
+  }, []);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -54,10 +71,14 @@ export function EnquiryForm({
       setErrorMessage("Please confirm the privacy consent notice before submitting.");
       return;
     }
+    if (!captchaFields.ready) {
+      setErrorMessage("Please complete the human verification check before submitting.");
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const response = await fetch("/api/enquiries", {
+      const response = await authFetch("/api/enquiries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -67,6 +88,9 @@ export function EnquiryForm({
           category,
           message,
           consentAccepted,
+          captchaToken: captchaFields.captchaToken,
+          captchaAnswer: captchaFields.captchaAnswer,
+          websiteUrl: captchaFields.websiteUrl,
         }),
       });
       const payload = (await response.json()) as {
@@ -75,6 +99,7 @@ export function EnquiryForm({
       };
 
       if (!response.ok || !payload.enquiry) {
+        setCaptchaRefresh((n) => n + 1);
         setErrorMessage(
           payload.error ?? "Unable to record your enquiry. Please review the fields and try again.",
         );
@@ -88,7 +113,9 @@ export function EnquiryForm({
       setPhone("");
       setMessage("");
       setConsentAccepted(false);
+      setCaptchaRefresh((n) => n + 1);
     } catch {
+      setCaptchaRefresh((n) => n + 1);
       setErrorMessage("Network error while submitting enquiry. Please try again.");
     } finally {
       setSubmitting(false);
@@ -253,6 +280,13 @@ export function EnquiryForm({
         <label htmlFor="enquiry-consent" className="text-xs leading-relaxed text-[var(--ycs-color-muted)]">
           I consent to Youthasia Consultancy Services processing this enquiry for recruitment or service response in line with the YCS Privacy Policy.
         </label>
+      </div>
+
+      <div className="mt-5">
+        <PublicFormCaptcha
+          refreshSignal={captchaRefresh}
+          onChange={handleCaptchaChange}
+        />
       </div>
 
       <div className="mt-6 flex items-center justify-end">

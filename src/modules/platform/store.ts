@@ -3715,7 +3715,118 @@ export function getPayrollRunById(id: string): PayrollRecord | null {
   return item ? { ...item } : null;
 }
 
+export function eraseUserPersonalDataFromStore(input: {
+  userId: string;
+  email: string;
+}): { deletedDocumentKeys: { bucket: string; objectKey: string }[] } {
+  const cleanEmail = input.email.trim().toLowerCase();
+  const shortTag = input.userId.replace(/[^a-zA-Z0-9]/g, "").slice(-8) || "user";
+  const redactedEmail = `dpdp-erased-${shortTag}@erased.invalid`;
+  const redactedName = "Erased User (DPDP)";
+  const redactedPhone = "[ERASED]";
 
+  const deletedDocumentKeys: { bucket: string; objectKey: string }[] = [];
+  const docStore = getDocumentStore();
+  const keptDocs: DocumentRecord[] = [];
+  for (const doc of docStore) {
+    if (doc.ownerEmail.trim().toLowerCase() === cleanEmail) {
+      deletedDocumentKeys.push({ bucket: doc.bucket, objectKey: doc.objectKey });
+      if (globalForYcsStore.__ycsDocumentBlobs) {
+        delete globalForYcsStore.__ycsDocumentBlobs[doc.objectKey];
+      }
+    } else {
+      keptDocs.push(doc);
+    }
+  }
+  globalForYcsStore.__ycsDocuments = keptDocs;
 
+  globalForYcsStore.__ycsNotifications = getNotificationStore().filter(
+    (ntf) => (ntf.recipientEmail ?? "").trim().toLowerCase() !== cleanEmail,
+  );
 
+  if (globalForYcsStore.__ycsNotificationPrefs) {
+    delete globalForYcsStore.__ycsNotificationPrefs[cleanEmail];
+  }
 
+  globalForYcsStore.__ycsOrganizationMemberships = getMembershipStore().filter(
+    (mem) => mem.userId !== input.userId,
+  );
+
+  const erasedAppIds = new Set<string>();
+  for (const app of getApplicationStore()) {
+    if (
+      app.candidateUserId === input.userId ||
+      app.candidateEmail.trim().toLowerCase() === cleanEmail
+    ) {
+      erasedAppIds.add(app.id);
+      app.candidateName = redactedName;
+      app.candidateEmail = redactedEmail;
+      app.candidatePhone = redactedPhone;
+      app.cvSummary = "Personal details erased under India DPDP data deletion request.";
+      delete app.candidateUserId;
+    }
+  }
+
+  for (const intv of getInterviewStore()) {
+    if (erasedAppIds.has(intv.applicationId)) {
+      intv.candidateName = redactedName;
+    }
+  }
+
+  for (const enq of getEnquiryStore()) {
+    if (enq.email.trim().toLowerCase() === cleanEmail) {
+      enq.name = redactedName;
+      enq.email = redactedEmail;
+      enq.phone = redactedPhone;
+      enq.message = "Enquiry personal data erased under DPDP compliance.";
+    }
+  }
+
+  for (const reg of getTrainingRegStore()) {
+    if (reg.learnerEmail.trim().toLowerCase() === cleanEmail) {
+      reg.learnerName = redactedName;
+      reg.learnerEmail = redactedEmail;
+      reg.learnerPhone = redactedPhone;
+    }
+  }
+
+  for (const sup of getSupportStore()) {
+    if (sup.requesterEmail.trim().toLowerCase() === cleanEmail) {
+      sup.requesterName = redactedName;
+      sup.requesterEmail = redactedEmail;
+      sup.message = "Ticket personal data erased under DPDP compliance.";
+    }
+  }
+
+  for (const req of getRequirementStore()) {
+    if (req.contactEmail.trim().toLowerCase() === cleanEmail) {
+      req.contactName = redactedName;
+      req.contactEmail = redactedEmail;
+      req.contactPhone = redactedPhone;
+    }
+  }
+
+  for (const asg of getAssignmentStore()) {
+    if ((asg.workerEmail ?? "").trim().toLowerCase() === cleanEmail) {
+      asg.workerName = redactedName;
+      delete asg.workerEmail;
+    }
+  }
+
+  for (const lev of getLeaveStore()) {
+    if (lev.requesterEmail.trim().toLowerCase() === cleanEmail) {
+      lev.workerName = redactedName;
+      lev.requesterEmail = redactedEmail;
+      lev.reasonSummary = "Personal details erased under DPDP compliance.";
+    }
+  }
+
+  appendAuditLog(
+    "Privacy Governance",
+    "DPDP_ACCOUNT_DELETED",
+    input.userId,
+    `Completed DPDP personal data erasure and account closure for ${input.userId}.`,
+  );
+
+  return { deletedDocumentKeys };
+}

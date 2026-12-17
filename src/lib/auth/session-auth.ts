@@ -14,9 +14,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   dbCheckRateLimit,
   dbClearRateLimit,
+  dbCompletePasswordReset,
   dbConsumeStaffInvite,
+  dbCountOtherActiveAdmins,
   dbCreateAuthAccount,
   dbCreateOrganizationWithMembership,
+  dbEraseUserPersonalData,
   dbFindAdminAccountEmail,
   dbFindStaffInviteByTokenHash,
   dbGetAuthAccountByEmail,
@@ -24,24 +27,40 @@ import {
   dbGetOrganizationById,
   dbHasAdminAccount,
   dbIncrementAuthVerificationAttempts,
+  dbIncrementPasswordResetAttempts,
   dbInsertStaffInvite,
   dbListAuthAccounts,
   dbListMembershipsForUser,
   dbListStaffInvites,
   dbMarkAuthEmailVerified,
   dbRecordRateLimitFailure,
+  dbSetMfaConfiguration,
+  dbSetPasswordResetToken,
   dbSetUserOrganizationMembership,
   dbUpdateAuthAccountOrganization,
   dbUpdateAuthAccountStatus,
   dbUpdateAuthVerificationCode,
+  dbUpdateMfaStepAndRecovery,
   dbUpdateOrganizationAndMembershipStatus,
   isDatabaseConfigured,
   type PersistedAuthAccount,
 } from "@/lib/database/ycs-repository";
 import {
+  buildOtpAuthUri,
+  consumeRecoveryCode,
+  decryptMfaSecret,
+  encryptMfaSecret,
+  generateBase32Secret,
+  generateRecoveryCodes,
+  hashRecoveryCode,
+  verifyTotpCode,
+} from "@/lib/auth/totp";
+import {
   createOrganizationRecord,
+  eraseUserPersonalDataFromStore,
   getOrganizationById,
   listOrganizationMemberships,
+  recordAuditEvent,
   setOrganizationMembership,
   updateOrganizationStatus,
 } from "@/modules/platform/store";
@@ -78,6 +97,8 @@ export interface PublicAuthUser {
   role: AuthRole;
   accountStatus: AccountVerificationState;
   emailVerified: boolean;
+  mfaEnabled?: boolean;
+  mfaRequiredByRole?: boolean;
   memberships?: readonly SessionMembershipSummary[];
   createdAt: string;
 }
@@ -94,6 +115,7 @@ export interface StaffInviteRecord {
 }
 
 export interface SessionPayload {
+  tokenType?: "session" | "mfa_challenge";
   sub: string;
   email: string;
   fullName: string;
@@ -102,6 +124,8 @@ export interface SessionPayload {
   role: AuthRole;
   accountStatus: AccountVerificationState;
   emailVerified: boolean;
+  mfaEnabled?: boolean;
+  mfaVerified?: boolean;
   memberships?: readonly SessionMembershipSummary[];
   exp: number;
 }
@@ -174,9 +198,17 @@ function hashVerificationOtp(userId: string, code: string): string {
     .digest("hex");
 }
 
+function hashResetOtp(userId: string, code: string): string {
+  return createHmac("sha256", getSigningSecret())
+    .update(`pwdreset:${userId}:${code.trim()}`)
+    .digest("hex");
+}
+
 function generateSixDigitOtp(): string {
   return String(randomInt(100_000, 1_000_000));
 }
+
+export const MFA_PROOF_COOKIE_NAME = "ycs_mfa_proof";
 
 function getAppOrigin(): string {
   const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
@@ -288,6 +320,9 @@ export function mapSupabaseUserToPublicAuthUser(sbUser: User): PublicAuthUser {
         ? "org-ycs-internal"
         : "";
 
+  const mfaEnabled = Boolean(sbUser.app_metadata?.ycs_mfa_enabled);
+  const mfaRequiredByRole = role === "admin" || role === "staff";
+
   return {
     id: sbUser.id,
     email: (sbUser.email ?? "").toLowerCase(),
@@ -304,12 +339,18 @@ export function mapSupabaseUserToPublicAuthUser(sbUser: User): PublicAuthUser {
     role,
     accountStatus,
     emailVerified,
+    mfaEnabled,
+    mfaRequiredByRole,
     createdAt: sbUser.created_at ?? new Date().toISOString(),
   };
 }
 
-function toSessionFromPublicUser(user: PublicAuthUser): SessionPayload {
+function toSessionFromPublicUser(
+  user: PublicAuthUser,
+  mfaVerified = !user.mfaEnabled,
+): SessionPayload {
   return {
+    tokenType: "session",
     sub: user.id,
     email: user.email,
     fullName: user.fullName,
@@ -318,6 +359,8 @@ function toSessionFromPublicUser(user: PublicAuthUser): SessionPayload {
     role: user.role,
     accountStatus: user.accountStatus,
     emailVerified: user.emailVerified,
+    mfaEnabled: Boolean(user.mfaEnabled),
+    mfaVerified,
     ...(user.memberships ? { memberships: user.memberships } : {}),
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
   };
@@ -493,8 +536,12 @@ async function clearRateLimit(scopeKey: string): Promise<void> {
 
 /* ==================== LOCAL FALLBACK SESSION TOKENS ==================== */
 
-export function signSessionToken(user: PublicAuthUser): string {
+export function signSessionToken(
+  user: PublicAuthUser,
+  options?: { mfaVerified?: boolean },
+): string {
   const payload: SessionPayload = {
+    tokenType: "session",
     sub: user.id,
     email: user.email,
     fullName: user.fullName,
@@ -503,6 +550,8 @@ export function signSessionToken(user: PublicAuthUser): string {
     role: user.role,
     accountStatus: user.accountStatus,
     emailVerified: user.emailVerified,
+    mfaEnabled: Boolean(user.mfaEnabled),
+    mfaVerified: options?.mfaVerified ?? !user.mfaEnabled,
     ...(user.memberships ? { memberships: user.memberships } : {}),
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
   };
@@ -542,6 +591,9 @@ export function verifySessionToken(token: string): SessionPayload | null {
     ) {
       return null;
     }
+    if (parsed.tokenType && parsed.tokenType !== "session") {
+      return null;
+    }
     if (parsed.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
@@ -550,12 +602,147 @@ export function verifySessionToken(token: string): SessionPayload | null {
     }
     return {
       ...parsed,
+      tokenType: "session",
       organizationId:
         typeof parsed.organizationId === "string" ? parsed.organizationId : "",
+      mfaEnabled: Boolean(parsed.mfaEnabled),
+      mfaVerified:
+        typeof parsed.mfaVerified === "boolean"
+          ? parsed.mfaVerified
+          : !parsed.mfaEnabled,
     };
   } catch {
     return null;
   }
+}
+
+function signHmacTokenPayload(payload: Record<string, unknown>): string {
+  const body = toBase64Url(JSON.stringify(payload));
+  const sig = toBase64Url(
+    createHmac("sha256", getSigningSecret()).update(body).digest(),
+  );
+  return `${body}.${sig}`;
+}
+
+function verifyHmacTokenPayload<T extends { tokenType?: string; exp?: number }>(
+  token: string,
+  expectedType: string,
+): T | null {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+  const expectedSig = toBase64Url(
+    createHmac("sha256", getSigningSecret()).update(body).digest(),
+  );
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(fromBase64Url(body)) as T;
+    if (
+      !parsed ||
+      parsed.tokenType !== expectedType ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp < Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function signMfaChallengeToken(input: {
+  sub: string;
+  email: string;
+  role: AuthRole;
+  supabaseJwt?: string | null;
+}): string {
+  return signHmacTokenPayload({
+    tokenType: "mfa_challenge",
+    sub: input.sub,
+    email: input.email,
+    role: input.role,
+    ...(input.supabaseJwt
+      ? { sealedJwt: encryptMfaSecret(input.supabaseJwt, getSigningSecret()) }
+      : {}),
+    exp: Math.floor(Date.now() / 1000) + 5 * 60,
+  });
+}
+
+function verifyMfaChallengeToken(token: string): {
+  sub: string;
+  email: string;
+  role: AuthRole;
+  supabaseJwt: string | null;
+} | null {
+  const parsed = verifyHmacTokenPayload<{
+    tokenType: "mfa_challenge";
+    sub: string;
+    email: string;
+    role: AuthRole;
+    sealedJwt?: string;
+    exp: number;
+  }>(token, "mfa_challenge");
+  if (!parsed || typeof parsed.sub !== "string" || typeof parsed.email !== "string") {
+    return null;
+  }
+  const supabaseJwt =
+    typeof parsed.sealedJwt === "string" && parsed.sealedJwt
+      ? decryptMfaSecret(parsed.sealedJwt, getSigningSecret())
+      : null;
+  return {
+    sub: parsed.sub,
+    email: parsed.email,
+    role: parsed.role,
+    supabaseJwt,
+  };
+}
+
+function signMfaSetupToken(input: { sub: string; secretEncrypted: string }): string {
+  return signHmacTokenPayload({
+    tokenType: "mfa_setup",
+    sub: input.sub,
+    secretEncrypted: input.secretEncrypted,
+    exp: Math.floor(Date.now() / 1000) + 10 * 60,
+  });
+}
+
+function verifyMfaSetupToken(
+  token: string,
+  expectedSub: string,
+): { secretEncrypted: string } | null {
+  const parsed = verifyHmacTokenPayload<{
+    tokenType: "mfa_setup";
+    sub: string;
+    secretEncrypted: string;
+    exp: number;
+  }>(token, "mfa_setup");
+  if (!parsed || parsed.sub !== expectedSub || typeof parsed.secretEncrypted !== "string") {
+    return null;
+  }
+  return { secretEncrypted: parsed.secretEncrypted };
+}
+
+export function signMfaProofCookie(sub: string): string {
+  return signHmacTokenPayload({
+    tokenType: "mfa_proof",
+    sub,
+    exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+  });
+}
+
+export function verifyMfaProofCookie(cookieVal: string, expectedSub: string): boolean {
+  const parsed = verifyHmacTokenPayload<{
+    tokenType: "mfa_proof";
+    sub: string;
+    exp: number;
+  }>(cookieVal, "mfa_proof");
+  return Boolean(parsed && parsed.sub === expectedSub);
 }
 
 export function toPublicUser(
@@ -571,6 +758,8 @@ export function toPublicUser(
     role: user.role,
     accountStatus: user.accountStatus,
     emailVerified: user.emailVerified,
+    mfaEnabled: Boolean(user.mfaEnabled),
+    mfaRequiredByRole: user.role === "admin" || user.role === "staff",
     ...(memberships ? { memberships } : {}),
     createdAt: user.createdAt,
   };
@@ -1178,8 +1367,9 @@ export async function loginWithCredentials(input: {
       status: number;
       error: string;
       retryAfterSeconds?: number;
-      code?: "EMAIL_VERIFICATION_REQUIRED";
+      code?: "EMAIL_VERIFICATION_REQUIRED" | "MFA_REQUIRED";
       email?: string;
+      mfaChallengeToken?: string;
     }
 > {
   const email =
@@ -1258,6 +1448,26 @@ export async function loginWithCredentials(input: {
     }
 
     await clearRateLimit(`login:email:${email}`);
+
+    if (mapped.mfaEnabled) {
+      const accessToken = data.session?.access_token ?? "";
+      await supabase.auth.signOut().catch(() => undefined);
+      const mfaChallengeToken = signMfaChallengeToken({
+        sub: mapped.id,
+        email: mapped.email,
+        role: mapped.role,
+        supabaseJwt: accessToken,
+      });
+      return {
+        ok: false,
+        status: 403,
+        code: "MFA_REQUIRED",
+        email: mapped.email,
+        mfaChallengeToken,
+        error: "Enter your 6-digit authenticator code or backup recovery code to complete sign-in.",
+      };
+    }
+
     return {
       ok: true,
       user: mapped,
@@ -1279,6 +1489,21 @@ export async function loginWithCredentials(input: {
     ) {
       await clearRateLimit(`login:email:${email}`);
       const existingAdmin = await findFallbackAccountByEmail(email);
+      if (existingAdmin && existingAdmin.role === "admin" && existingAdmin.mfaEnabled) {
+        const mfaChallengeToken = signMfaChallengeToken({
+          sub: existingAdmin.id,
+          email: existingAdmin.email,
+          role: existingAdmin.role,
+        });
+        return {
+          ok: false,
+          status: 403,
+          code: "MFA_REQUIRED",
+          email: existingAdmin.email,
+          mfaChallengeToken,
+          error: "Enter your 6-digit authenticator code or backup recovery code to complete sign-in.",
+        };
+      }
       const adminUser: PublicAuthUser = existingAdmin && existingAdmin.role === "admin"
         ? toPublicUser(existingAdmin)
         : {
@@ -1290,6 +1515,8 @@ export async function loginWithCredentials(input: {
             role: "admin",
             accountStatus: "active",
             emailVerified: true,
+            mfaEnabled: false,
+            mfaRequiredByRole: true,
             createdAt: new Date().toISOString(),
           };
 
@@ -1328,6 +1555,22 @@ export async function loginWithCredentials(input: {
   }
 
   await clearRateLimit(`login:email:${email}`);
+
+  if (user.mfaEnabled) {
+    const mfaChallengeToken = signMfaChallengeToken({
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+    });
+    return {
+      ok: false,
+      status: 403,
+      code: "MFA_REQUIRED",
+      email: user.email,
+      mfaChallengeToken,
+      error: "Enter your 6-digit authenticator code or backup recovery code to complete sign-in.",
+    };
+  }
 
   const publicUser = await attachEmployerMemberships(toPublicUser(user));
   return {
@@ -2088,7 +2331,940 @@ export async function updateRegisteredAccountStatus(
   return attachEmployerMemberships(toPublicUser(updatedUser));
 }
 
+/* ==================== PASSWORD RESET, MFA (TOTP) & INDIA DPDP ERASURE ==================== */
+
+export async function requestPasswordReset(input: {
+  email?: unknown;
+  clientIpKey?: string;
+}): Promise<
+  | {
+      ok: true;
+      resetForMailer: { userId: string; email: string; fullName: string; code: string } | null;
+    }
+  | { ok: false; status: number; error: string; retryAfterSeconds?: number }
+> {
+  const email =
+    typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
+  if (!VALID_EMAIL_RE.test(email)) {
+    return { ok: false, status: 400, error: "Please enter a valid email address." };
+  }
+
+  const ipKey = input.clientIpKey || "local";
+  const [ipLimit, emailLimit] = await Promise.all([
+    checkRateLimit(`pwdreset_req:ip:${ipKey}`),
+    checkRateLimit(`pwdreset_req:email:${email}`),
+  ]);
+  if (!ipLimit.allowed || !emailLimit.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      retryAfterSeconds: Math.max(ipLimit.retryAfterSeconds, emailLimit.retryAfterSeconds),
+      error: "Too many password reset requests. Please wait before trying again.",
+    };
+  }
+
+  await Promise.all([
+    recordRateLimitFailure(`pwdreset_req:ip:${ipKey}`, MAX_IP_FAILURES),
+    recordRateLimitFailure(`pwdreset_req:email:${email}`, 3),
+  ]);
+
+  if (isSupabaseAuthConfigured()) {
+    try {
+      const supabase = await createSupabaseServerClient();
+      if (typeof supabase.auth.resetPasswordForEmail === "function") {
+        await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${getAppOrigin()}/portal?tab=reset`,
+        });
+      }
+    } catch {
+      // Never disclose account existence
+    }
+    return { ok: true, resetForMailer: null };
+  }
+
+  const user = await findFallbackAccountByEmail(email);
+  if (!user || user.accountStatus === "suspended") {
+    return { ok: true, resetForMailer: null };
+  }
+
+  const code = generateSixDigitOtp();
+  const tokenHash = hashResetOtp(user.id, code);
+  const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
+
+  if (await isDatabaseConfigured()) {
+    const updated = await dbSetPasswordResetToken(user.id, tokenHash, expiresAt);
+    if (!updated) {
+      return { ok: false, status: 500, error: "Unable to initiate password reset." };
+    }
+  } else {
+    user.resetTokenHash = tokenHash;
+    user.resetExpiresAt = expiresAt;
+    user.resetAttempts = 0;
+  }
+
+  return {
+    ok: true,
+    resetForMailer: {
+      userId: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      code,
+    },
+  };
+}
+
+export async function resetPasswordWithCode(input: {
+  email?: unknown;
+  code?: unknown;
+  newPassword?: unknown;
+  clientIpKey?: string;
+}): Promise<
+  | { ok: true; userId: string; role: AuthRole; email: string }
+  | { ok: false; status: number; error: string; retryAfterSeconds?: number }
+> {
+  const email =
+    typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
+  const cleanCode = typeof input.code === "string" ? input.code.trim() : "";
+  const newPassword = typeof input.newPassword === "string" ? input.newPassword : "";
+  const ipKey = input.clientIpKey || "local";
+
+  if (!VALID_EMAIL_RE.test(email)) {
+    return { ok: false, status: 400, error: "Valid email address is required." };
+  }
+  if (!/^\d{6}$/.test(cleanCode)) {
+    return { ok: false, status: 400, error: "A 6-digit password reset code is required." };
+  }
+  if (newPassword.length < 8) {
+    return { ok: false, status: 400, error: "New password must be at least 8 characters." };
+  }
+
+  const [emailLimit, ipLimit] = await Promise.all([
+    checkRateLimit(`pwdreset:email:${email}`),
+    checkRateLimit(`pwdreset:ip:${ipKey}`),
+  ]);
+  if (!emailLimit.allowed || !ipLimit.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      retryAfterSeconds: Math.max(emailLimit.retryAfterSeconds, ipLimit.retryAfterSeconds),
+      error: "Too many failed password reset attempts. Please try again later.",
+    };
+  }
+
+  if (isSupabaseAuthConfigured()) {
+    const supabase = await createSupabaseServerClient();
+    const { data, error } = await supabase.auth.verifyOtp({
+      email,
+      token: cleanCode,
+      type: "recovery",
+    });
+    if (error || !data.user) {
+      const [failEmail, failIp] = await Promise.all([
+        recordRateLimitFailure(`pwdreset:email:${email}`, MAX_OTP_ATTEMPTS),
+        recordRateLimitFailure(`pwdreset:ip:${ipKey}`, MAX_IP_FAILURES),
+      ]);
+      if (!failEmail.allowed || !failIp.allowed) {
+        return {
+          ok: false,
+          status: 429,
+          retryAfterSeconds: Math.max(failEmail.retryAfterSeconds, failIp.retryAfterSeconds),
+          error: "Too many invalid password reset attempts. Please wait before retrying.",
+        };
+      }
+      return { ok: false, status: 400, error: "Invalid or expired password reset code." };
+    }
+
+    const mapped = mapSupabaseUserToPublicAuthUser(data.user);
+    if (mapped.accountStatus === "suspended") {
+      await supabase.auth.signOut().catch(() => undefined);
+      return { ok: false, status: 403, error: "This account is suspended." };
+    }
+
+    const admin = createSupabaseAdminClient();
+    if (admin) {
+      const { error: updateErr } = await admin.auth.admin.updateUserById(data.user.id, {
+        password: newPassword,
+      });
+      if (updateErr) {
+        return { ok: false, status: 500, error: "Unable to update account password." };
+      }
+    }
+    await supabase.auth.signOut().catch(() => undefined);
+    await clearRateLimit(`pwdreset:email:${email}`);
+    await clearRateLimit(`pwdreset_req:email:${email}`);
+    await clearRateLimit(`login:email:${email}`);
+    return { ok: true, userId: mapped.id, role: mapped.role, email: mapped.email };
+  }
+
+  const user = await findFallbackAccountByEmail(email);
+  const isExpired =
+    !user?.resetExpiresAt || new Date(user.resetExpiresAt).getTime() < Date.now();
+  const attempts = user?.resetAttempts ?? 0;
+
+  if (
+    !user ||
+    user.accountStatus === "suspended" ||
+    !user.resetTokenHash ||
+    isExpired ||
+    attempts >= MAX_OTP_ATTEMPTS
+  ) {
+    const [failEmail, failIp] = await Promise.all([
+      recordRateLimitFailure(`pwdreset:email:${email}`, MAX_OTP_ATTEMPTS),
+      recordRateLimitFailure(`pwdreset:ip:${ipKey}`, MAX_IP_FAILURES),
+    ]);
+    if (!failEmail.allowed || !failIp.allowed) {
+      return {
+        ok: false,
+        status: 429,
+        retryAfterSeconds: Math.max(failEmail.retryAfterSeconds, failIp.retryAfterSeconds),
+        error: "Too many invalid password reset attempts. Please try again later.",
+      };
+    }
+    return { ok: false, status: 400, error: "Invalid or expired password reset code." };
+  }
+
+  const candidateHash = hashResetOtp(user.id, cleanCode);
+  if (!constantTimeEqualText(candidateHash, user.resetTokenHash)) {
+    if (await isDatabaseConfigured()) {
+      await dbIncrementPasswordResetAttempts(user.id);
+    } else {
+      user.resetAttempts = (user.resetAttempts ?? 0) + 1;
+    }
+
+    const [failEmail, failIp] = await Promise.all([
+      recordRateLimitFailure(`pwdreset:email:${email}`, MAX_OTP_ATTEMPTS),
+      recordRateLimitFailure(`pwdreset:ip:${ipKey}`, MAX_IP_FAILURES),
+    ]);
+    if (!failEmail.allowed || !failIp.allowed) {
+      return {
+        ok: false,
+        status: 429,
+        retryAfterSeconds: Math.max(failEmail.retryAfterSeconds, failIp.retryAfterSeconds),
+        error: "Too many invalid password reset attempts. Please try again later.",
+      };
+    }
+    return { ok: false, status: 400, error: "Invalid or expired password reset code." };
+  }
+
+  const newHash = hashPassword(newPassword);
+  const nextStatus: AccountVerificationState =
+    user.accountStatus === "pending_verification" ? "active" : user.accountStatus;
+
+  if (await isDatabaseConfigured()) {
+    const updated = await dbCompletePasswordReset(user.id, newHash, nextStatus);
+    if (!updated) {
+      return { ok: false, status: 500, error: "Unable to persist updated password." };
+    }
+  } else {
+    user.passwordHash = newHash;
+    user.emailVerified = true;
+    user.accountStatus = nextStatus;
+    user.resetTokenHash = null;
+    user.resetExpiresAt = null;
+    user.resetAttempts = 0;
+  }
+
+  await clearRateLimit(`pwdreset:email:${email}`);
+  await clearRateLimit(`pwdreset_req:email:${email}`);
+  await clearRateLimit(`login:email:${email}`);
+
+  return { ok: true, userId: user.id, role: user.role, email: user.email };
+}
+
+export async function beginMfaEnrollment(session: SessionPayload): Promise<
+  | { ok: true; secretBase32: string; otpAuthUri: string; setupToken: string }
+  | { ok: false; status: number; error: string }
+> {
+  if (session.role !== "admin" && session.role !== "staff") {
+    return {
+      ok: false,
+      status: 403,
+      error: "Multi-factor authentication enrollment is reserved for YCS admin and staff accounts.",
+    };
+  }
+  if (session.sub === "usr-env-admin") {
+    return {
+      ok: false,
+      status: 400,
+      error: "Create or sign in with a persistent administrator account to store MFA secrets.",
+    };
+  }
+
+  const secretBase32 = generateBase32Secret(20);
+  const secretEncrypted = encryptMfaSecret(secretBase32, getSigningSecret());
+  const otpAuthUri = buildOtpAuthUri({
+    secretBase32,
+    email: session.email,
+    issuer: "Youthasia Consultancy Services",
+  });
+  const setupToken = signMfaSetupToken({ sub: session.sub, secretEncrypted });
+
+  return { ok: true, secretBase32, otpAuthUri, setupToken };
+}
+
+export async function confirmMfaEnrollment(input: {
+  session: SessionPayload;
+  setupToken?: unknown;
+  code?: unknown;
+  clientIpKey?: string;
+}): Promise<
+  | {
+      ok: true;
+      user: PublicAuthUser;
+      token: string | null;
+      mfaProof: string;
+      recoveryCodes: string[];
+    }
+  | { ok: false; status: number; error: string; retryAfterSeconds?: number }
+> {
+  const { session } = input;
+  if (session.role !== "admin" && session.role !== "staff") {
+    return { ok: false, status: 403, error: "MFA is restricted to admin and staff accounts." };
+  }
+  const ipKey = input.clientIpKey || "local";
+  const [userLimit, ipLimit] = await Promise.all([
+    checkRateLimit(`mfa:user:${session.sub}`),
+    checkRateLimit(`mfa:ip:${ipKey}`),
+  ]);
+  if (!userLimit.allowed || !ipLimit.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      retryAfterSeconds: Math.max(userLimit.retryAfterSeconds, ipLimit.retryAfterSeconds),
+      error: "Too many MFA verification attempts. Please wait before trying again.",
+    };
+  }
+
+  const setupToken = typeof input.setupToken === "string" ? input.setupToken.trim() : "";
+  const code = typeof input.code === "string" ? input.code.trim() : "";
+  const verifiedSetup = verifyMfaSetupToken(setupToken, session.sub);
+  if (!verifiedSetup) {
+    return {
+      ok: false,
+      status: 400,
+      error: "MFA enrollment session expired or invalid. Generate a fresh setup key.",
+    };
+  }
+
+  const secretBase32 = decryptMfaSecret(verifiedSetup.secretEncrypted, getSigningSecret());
+  if (!secretBase32) {
+    return { ok: false, status: 400, error: "Unable to decrypt MFA enrollment secret." };
+  }
+
+  const totpCheck = verifyTotpCode({ secretBase32, code });
+  if (!totpCheck.valid) {
+    await recordRateLimitFailure(`mfa:user:${session.sub}`, MAX_EMAIL_FAILURES);
+    await recordRateLimitFailure(`mfa:ip:${ipKey}`, MAX_IP_FAILURES);
+    return { ok: false, status: 400, error: "Invalid 6-digit authenticator code." };
+  }
+
+  const rawRecoveryCodes = generateRecoveryCodes(8);
+  const recoveryHashes = rawRecoveryCodes.map((c) =>
+    hashRecoveryCode(c, session.sub, getSigningSecret()),
+  );
+
+  let updatedPublicUser: PublicAuthUser;
+  let token: string | null = null;
+
+  if (isSupabaseAuthConfigured()) {
+    const admin = createSupabaseAdminClient();
+    if (!admin) {
+      return {
+        ok: false,
+        status: 503,
+        error: "SUPABASE_SERVICE_ROLE_KEY is required to persist MFA configuration.",
+      };
+    }
+    const { data: existing, error: fetchErr } = await admin.auth.admin.getUserById(session.sub);
+    if (fetchErr || !existing.user) {
+      return { ok: false, status: 404, error: "Account not found." };
+    }
+    const { data: updated, error: updateErr } = await admin.auth.admin.updateUserById(session.sub, {
+      app_metadata: {
+        ...existing.user.app_metadata,
+        ycs_mfa_enabled: true,
+        ycs_mfa_secret_enc: verifiedSetup.secretEncrypted,
+        ycs_mfa_recovery_hashes: recoveryHashes,
+        ycs_mfa_last_step: totpCheck.step,
+      },
+    });
+    if (updateErr || !updated.user) {
+      return { ok: false, status: 500, error: "Unable to save MFA configuration." };
+    }
+    updatedPublicUser = mapSupabaseUserToPublicAuthUser(updated.user);
+  } else {
+    if (await isDatabaseConfigured()) {
+      const updatedDb = await dbSetMfaConfiguration(session.sub, {
+        mfaEnabled: true,
+        mfaSecretEncrypted: verifiedSetup.secretEncrypted,
+        mfaRecoveryHashes: recoveryHashes,
+        mfaLastStep: totpCheck.step,
+      });
+      if (!updatedDb) {
+        return { ok: false, status: 500, error: "Unable to save MFA configuration." };
+      }
+      updatedPublicUser = toPublicUser(updatedDb);
+    } else {
+      const user = await findFallbackAccountById(session.sub);
+      if (!user) {
+        return { ok: false, status: 404, error: "Account not found." };
+      }
+      user.mfaEnabled = true;
+      user.mfaSecretEncrypted = verifiedSetup.secretEncrypted;
+      user.mfaRecoveryHashes = recoveryHashes;
+      user.mfaLastStep = totpCheck.step;
+      updatedPublicUser = toPublicUser(user);
+    }
+    token = signSessionToken(updatedPublicUser, { mfaVerified: true });
+  }
+
+  await clearRateLimit(`mfa:user:${session.sub}`);
+  const mfaProof = signMfaProofCookie(session.sub);
+
+  return {
+    ok: true,
+    user: updatedPublicUser,
+    token,
+    mfaProof,
+    recoveryCodes: rawRecoveryCodes,
+  };
+}
+
+export async function verifyMfaLoginChallenge(input: {
+  mfaChallengeToken?: unknown;
+  code?: unknown;
+  clientIpKey?: string;
+}): Promise<
+  | {
+      ok: true;
+      user: PublicAuthUser;
+      token: string | null;
+      mfaProof: string;
+      usedRecoveryCode: boolean;
+    }
+  | { ok: false; status: number; error: string; retryAfterSeconds?: number }
+> {
+  const challengeRaw =
+    typeof input.mfaChallengeToken === "string" ? input.mfaChallengeToken.trim() : "";
+  const code = typeof input.code === "string" ? input.code.trim() : "";
+  const ipKey = input.clientIpKey || "local";
+
+  const parsedChallenge = verifyMfaChallengeToken(challengeRaw);
+  if (!parsedChallenge) {
+    return {
+      ok: false,
+      status: 401,
+      error: "MFA sign-in session expired or invalid. Please sign in again.",
+    };
+  }
+
+  const [userLimit, ipLimit] = await Promise.all([
+    checkRateLimit(`mfa:user:${parsedChallenge.sub}`),
+    checkRateLimit(`mfa:ip:${ipKey}`),
+  ]);
+  if (!userLimit.allowed || !ipLimit.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      retryAfterSeconds: Math.max(userLimit.retryAfterSeconds, ipLimit.retryAfterSeconds),
+      error: "Too many invalid MFA codes. Please wait before trying again.",
+    };
+  }
+
+  if (!code) {
+    return { ok: false, status: 400, error: "Authenticator or backup recovery code is required." };
+  }
+
+  if (isSupabaseAuthConfigured()) {
+    const admin = createSupabaseAdminClient();
+    if (!admin) {
+      return { ok: false, status: 503, error: "Supabase admin client required for MFA verification." };
+    }
+    const { data, error } = await admin.auth.admin.getUserById(parsedChallenge.sub);
+    if (error || !data.user) {
+      return { ok: false, status: 404, error: "Account not found." };
+    }
+    const sbUser = data.user;
+    if (isSupabaseUserSuspended(sbUser)) {
+      return { ok: false, status: 403, error: "This account is suspended." };
+    }
+    const secretEnc =
+      typeof sbUser.app_metadata?.ycs_mfa_secret_enc === "string"
+        ? sbUser.app_metadata.ycs_mfa_secret_enc
+        : "";
+    const secretBase32 = secretEnc ? decryptMfaSecret(secretEnc, getSigningSecret()) : null;
+    const storedHashes = Array.isArray(sbUser.app_metadata?.ycs_mfa_recovery_hashes)
+      ? (sbUser.app_metadata.ycs_mfa_recovery_hashes as string[])
+      : [];
+    const lastStep =
+      typeof sbUser.app_metadata?.ycs_mfa_last_step === "number"
+        ? sbUser.app_metadata.ycs_mfa_last_step
+        : null;
+
+    if (!sbUser.app_metadata?.ycs_mfa_enabled || !secretBase32) {
+      return { ok: false, status: 400, error: "MFA is not configured on this account." };
+    }
+
+    const totpCheck = verifyTotpCode({ secretBase32, code, lastAcceptedStep: lastStep });
+    let usedRecoveryCode = false;
+    let nextHashes = storedHashes;
+    let nextStep = lastStep;
+
+    if (totpCheck.valid) {
+      nextStep = totpCheck.step;
+    } else {
+      const recCheck = consumeRecoveryCode({
+        code,
+        userId: parsedChallenge.sub,
+        keyMaterial: getSigningSecret(),
+        storedHashes,
+      });
+      if (!recCheck.matched) {
+        const [uFail, iFail] = await Promise.all([
+          recordRateLimitFailure(`mfa:user:${parsedChallenge.sub}`, MAX_EMAIL_FAILURES),
+          recordRateLimitFailure(`mfa:ip:${ipKey}`, MAX_IP_FAILURES),
+        ]);
+        if (!uFail.allowed || !iFail.allowed) {
+          return {
+            ok: false,
+            status: 429,
+            retryAfterSeconds: Math.max(uFail.retryAfterSeconds, iFail.retryAfterSeconds),
+            error: "Too many invalid MFA attempts. Account verification temporarily locked.",
+          };
+        }
+        return { ok: false, status: 401, error: "Invalid authenticator or backup recovery code." };
+      }
+      usedRecoveryCode = true;
+      nextHashes = recCheck.remainingHashes;
+    }
+
+    await admin.auth.admin.updateUserById(parsedChallenge.sub, {
+      app_metadata: {
+        ...sbUser.app_metadata,
+        ycs_mfa_last_step: nextStep,
+        ycs_mfa_recovery_hashes: nextHashes,
+      },
+    });
+    await clearRateLimit(`mfa:user:${parsedChallenge.sub}`);
+    await clearRateLimit(`login:email:${parsedChallenge.email}`);
+
+    const mapped = await attachEmployerMemberships(mapSupabaseUserToPublicAuthUser(sbUser));
+    return {
+      ok: true,
+      user: mapped,
+      token: parsedChallenge.supabaseJwt,
+      mfaProof: signMfaProofCookie(parsedChallenge.sub),
+      usedRecoveryCode,
+    };
+  }
+
+  const user = await findFallbackAccountById(parsedChallenge.sub);
+  if (!user || user.accountStatus === "suspended") {
+    return { ok: false, status: 403, error: "Account not found or suspended." };
+  }
+  if (!user.mfaEnabled || !user.mfaSecretEncrypted) {
+    return { ok: false, status: 400, error: "MFA is not enabled on this account." };
+  }
+  const secretBase32 = decryptMfaSecret(user.mfaSecretEncrypted, getSigningSecret());
+  if (!secretBase32) {
+    return { ok: false, status: 500, error: "Unable to read MFA configuration." };
+  }
+
+  const totpCheck = verifyTotpCode({
+    secretBase32,
+    code,
+    lastAcceptedStep: user.mfaLastStep ?? null,
+  });
+  let usedRecoveryCode = false;
+  let nextStep = user.mfaLastStep ?? null;
+  let nextHashes = user.mfaRecoveryHashes ?? [];
+
+  if (totpCheck.valid) {
+    nextStep = totpCheck.step;
+  } else {
+    const recCheck = consumeRecoveryCode({
+      code,
+      userId: user.id,
+      keyMaterial: getSigningSecret(),
+      storedHashes: nextHashes,
+    });
+    if (!recCheck.matched) {
+      const [uFail, iFail] = await Promise.all([
+        recordRateLimitFailure(`mfa:user:${parsedChallenge.sub}`, MAX_EMAIL_FAILURES),
+        recordRateLimitFailure(`mfa:ip:${ipKey}`, MAX_IP_FAILURES),
+      ]);
+      if (!uFail.allowed || !iFail.allowed) {
+        return {
+          ok: false,
+          status: 429,
+          retryAfterSeconds: Math.max(uFail.retryAfterSeconds, iFail.retryAfterSeconds),
+          error: "Too many invalid MFA attempts. Account verification temporarily locked.",
+        };
+      }
+      return { ok: false, status: 401, error: "Invalid authenticator or backup recovery code." };
+    }
+    usedRecoveryCode = true;
+    nextHashes = recCheck.remainingHashes;
+  }
+
+  if (await isDatabaseConfigured()) {
+    await dbUpdateMfaStepAndRecovery(user.id, {
+      mfaLastStep: nextStep,
+      mfaRecoveryHashes: nextHashes,
+    });
+  } else {
+    user.mfaLastStep = nextStep;
+    user.mfaRecoveryHashes = nextHashes;
+  }
+
+  await clearRateLimit(`mfa:user:${parsedChallenge.sub}`);
+  await clearRateLimit(`login:email:${user.email}`);
+
+  const publicUser = await attachEmployerMemberships(toPublicUser(user));
+  return {
+    ok: true,
+    user: publicUser,
+    token: signSessionToken(publicUser, { mfaVerified: true }),
+    mfaProof: signMfaProofCookie(user.id),
+    usedRecoveryCode,
+  };
+}
+
+export async function disableMfaForAccount(input: {
+  session: SessionPayload;
+  currentPassword?: unknown;
+  code?: unknown;
+  clientIpKey?: string;
+}): Promise<
+  | { ok: true; user: PublicAuthUser; token: string | null }
+  | { ok: false; status: number; error: string; retryAfterSeconds?: number }
+> {
+  const { session } = input;
+  const currentPassword = typeof input.currentPassword === "string" ? input.currentPassword : "";
+  const code = typeof input.code === "string" ? input.code.trim() : "";
+  const ipKey = input.clientIpKey || "local";
+
+  if (!currentPassword || !code) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Current password and a valid authenticator or recovery code are required to disable MFA.",
+    };
+  }
+
+  const [userLimit, ipLimit] = await Promise.all([
+    checkRateLimit(`mfa:user:${session.sub}`),
+    checkRateLimit(`mfa:ip:${ipKey}`),
+  ]);
+  if (!userLimit.allowed || !ipLimit.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      retryAfterSeconds: Math.max(userLimit.retryAfterSeconds, ipLimit.retryAfterSeconds),
+      error: "Too many invalid security attempts. Please wait before trying again.",
+    };
+  }
+
+  if (isSupabaseAuthConfigured()) {
+    const supabase = await createSupabaseServerClient();
+    const { data: pwCheck, error: pwErr } = await supabase.auth.signInWithPassword({
+      email: session.email,
+      password: currentPassword,
+    });
+    if (pwErr || !pwCheck.user) {
+      await recordRateLimitFailure(`mfa:user:${session.sub}`, MAX_EMAIL_FAILURES);
+      return { ok: false, status: 401, error: "Current password is incorrect." };
+    }
+    const admin = createSupabaseAdminClient();
+    if (!admin) {
+      return { ok: false, status: 503, error: "Supabase service key required to update MFA." };
+    }
+    const sbUser = pwCheck.user;
+    const secretEnc =
+      typeof sbUser.app_metadata?.ycs_mfa_secret_enc === "string"
+        ? sbUser.app_metadata.ycs_mfa_secret_enc
+        : "";
+    const secretBase32 = secretEnc ? decryptMfaSecret(secretEnc, getSigningSecret()) : null;
+    const storedHashes = Array.isArray(sbUser.app_metadata?.ycs_mfa_recovery_hashes)
+      ? (sbUser.app_metadata.ycs_mfa_recovery_hashes as string[])
+      : [];
+    const lastStep =
+      typeof sbUser.app_metadata?.ycs_mfa_last_step === "number"
+        ? sbUser.app_metadata.ycs_mfa_last_step
+        : null;
+
+    if (!secretBase32) {
+      return { ok: false, status: 400, error: "MFA is not currently enabled." };
+    }
+    const totpCheck = verifyTotpCode({ secretBase32, code, lastAcceptedStep: lastStep });
+    const recCheck = totpCheck.valid
+      ? { matched: false }
+      : consumeRecoveryCode({
+          code,
+          userId: session.sub,
+          keyMaterial: getSigningSecret(),
+          storedHashes,
+        });
+    if (!totpCheck.valid && !recCheck.matched) {
+      await recordRateLimitFailure(`mfa:user:${session.sub}`, MAX_EMAIL_FAILURES);
+      return { ok: false, status: 401, error: "Invalid authenticator or recovery code." };
+    }
+
+    const { data: updated, error: updateErr } = await admin.auth.admin.updateUserById(session.sub, {
+      app_metadata: {
+        ...sbUser.app_metadata,
+        ycs_mfa_enabled: false,
+        ycs_mfa_secret_enc: null,
+        ycs_mfa_recovery_hashes: [],
+        ycs_mfa_last_step: null,
+      },
+    });
+    if (updateErr || !updated.user) {
+      return { ok: false, status: 500, error: "Unable to disable MFA." };
+    }
+    await clearRateLimit(`mfa:user:${session.sub}`);
+    return { ok: true, user: mapSupabaseUserToPublicAuthUser(updated.user), token: null };
+  }
+
+  const user = await findFallbackAccountById(session.sub);
+  if (!user) {
+    return { ok: false, status: 404, error: "Account not found." };
+  }
+  if (!verifyPassword(currentPassword, user.passwordHash)) {
+    await recordRateLimitFailure(`mfa:user:${session.sub}`, MAX_EMAIL_FAILURES);
+    return { ok: false, status: 401, error: "Current password is incorrect." };
+  }
+  if (!user.mfaEnabled || !user.mfaSecretEncrypted) {
+    return { ok: false, status: 400, error: "MFA is not currently enabled." };
+  }
+  const secretBase32 = decryptMfaSecret(user.mfaSecretEncrypted, getSigningSecret());
+  if (!secretBase32) {
+    return { ok: false, status: 500, error: "Unable to verify current MFA secret." };
+  }
+
+  const totpCheck = verifyTotpCode({
+    secretBase32,
+    code,
+    lastAcceptedStep: user.mfaLastStep ?? null,
+  });
+  const recCheck = totpCheck.valid
+    ? { matched: false }
+    : consumeRecoveryCode({
+        code,
+        userId: user.id,
+        keyMaterial: getSigningSecret(),
+        storedHashes: user.mfaRecoveryHashes ?? [],
+      });
+  if (!totpCheck.valid && !recCheck.matched) {
+    await recordRateLimitFailure(`mfa:user:${session.sub}`, MAX_EMAIL_FAILURES);
+    return { ok: false, status: 401, error: "Invalid authenticator or recovery code." };
+  }
+
+  let updatedUser: AuthUserRecord = user;
+  if (await isDatabaseConfigured()) {
+    const updatedDb = await dbSetMfaConfiguration(user.id, {
+      mfaEnabled: false,
+      mfaSecretEncrypted: null,
+      mfaRecoveryHashes: [],
+      mfaLastStep: null,
+    });
+    if (!updatedDb) {
+      return { ok: false, status: 500, error: "Unable to disable MFA." };
+    }
+    updatedUser = updatedDb;
+  } else {
+    user.mfaEnabled = false;
+    user.mfaSecretEncrypted = null;
+    user.mfaRecoveryHashes = [];
+    user.mfaLastStep = null;
+  }
+
+  await clearRateLimit(`mfa:user:${session.sub}`);
+  const publicUser = toPublicUser(updatedUser);
+  return { ok: true, user: publicUser, token: signSessionToken(publicUser) };
+}
+
+export async function deleteUserAccountAndData(input: {
+  session: SessionPayload;
+  currentPassword?: unknown;
+  confirmPhrase?: unknown;
+}): Promise<
+  | { ok: true; deletedUserId: string; deletedDocumentsCount: number }
+  | { ok: false; status: number; error: string }
+> {
+  const { session } = input;
+  const confirmPhrase =
+    typeof input.confirmPhrase === "string" ? input.confirmPhrase.trim() : "";
+  const currentPassword =
+    typeof input.currentPassword === "string" ? input.currentPassword : "";
+
+  if (confirmPhrase !== "DELETE MY ACCOUNT") {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Type "DELETE MY ACCOUNT" to confirm permanent personal data erasure.',
+    };
+  }
+  if (!currentPassword) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Current password is required to delete your account.",
+    };
+  }
+  if (session.sub === "usr-env-admin") {
+    return {
+      ok: false,
+      status: 403,
+      error: "Environment-configured administrator accounts cannot be deleted through self-service.",
+    };
+  }
+
+  if (session.role === "admin") {
+    let otherActiveAdmins = 0;
+    if (isSupabaseAuthConfigured()) {
+      const users = (await listAllSupabaseUsers()) ?? [];
+      otherActiveAdmins = users.filter(
+        (u) =>
+          u.id !== session.sub &&
+          u.app_metadata?.ycs_role === "admin" &&
+          !isSupabaseUserSuspended(u),
+      ).length;
+    } else if (await isDatabaseConfigured()) {
+      otherActiveAdmins = (await dbCountOtherActiveAdmins(session.sub)) ?? 0;
+    } else {
+      otherActiveAdmins = getUserStore().filter(
+        (u) =>
+          u.id !== session.sub &&
+          u.role === "admin" &&
+          u.accountStatus !== "suspended",
+      ).length;
+    }
+    if (otherActiveAdmins === 0) {
+      return {
+        ok: false,
+        status: 409,
+        error: "Cannot delete the last remaining active administrator account.",
+      };
+    }
+  }
+
+  if (isSupabaseAuthConfigured()) {
+    const supabase = await createSupabaseServerClient();
+    const { data: pwCheck, error: pwErr } = await supabase.auth.signInWithPassword({
+      email: session.email,
+      password: currentPassword,
+    });
+    if (pwErr || !pwCheck.user || pwCheck.user.id !== session.sub) {
+      return { ok: false, status: 401, error: "Current password is incorrect." };
+    }
+  } else {
+    const user = await findFallbackAccountById(session.sub);
+    if (!user) {
+      return { ok: false, status: 404, error: "Account not found." };
+    }
+    if (!verifyPassword(currentPassword, user.passwordHash)) {
+      return { ok: false, status: 401, error: "Current password is incorrect." };
+    }
+  }
+
+  const deletedDocObjects: { bucket: string; objectKey: string }[] = [];
+  if (await isDatabaseConfigured()) {
+    const dbErased = await dbEraseUserPersonalData({
+      userId: session.sub,
+      email: session.email,
+    });
+    if (dbErased === undefined) {
+      return { ok: false, status: 500, error: "Unable to erase database records for this account." };
+    }
+    deletedDocObjects.push(...dbErased.deletedDocumentKeys);
+  }
+
+  const storeErased = eraseUserPersonalDataFromStore({
+    userId: session.sub,
+    email: session.email,
+  });
+  for (const item of storeErased.deletedDocumentKeys) {
+    if (
+      !deletedDocObjects.some(
+        (existing) => existing.bucket === item.bucket && existing.objectKey === item.objectKey,
+      )
+    ) {
+      deletedDocObjects.push(item);
+    }
+  }
+
+  // Remove fallback in-memory user record if present
+  if (globalForAuth.__ycsAuthUsers) {
+    globalForAuth.__ycsAuthUsers = globalForAuth.__ycsAuthUsers.filter(
+      (u) => u.id !== session.sub,
+    );
+  }
+
+  const cleanEmail = session.email.trim().toLowerCase();
+  const rateStore = getMemoryRateStore();
+  for (const key of [
+    `login:email:${cleanEmail}`,
+    `otp:user:${session.sub}`,
+    `otp:user:${cleanEmail}`,
+    `pwdreset:email:${cleanEmail}`,
+    `pwdreset_req:email:${cleanEmail}`,
+    `mfa:user:${session.sub}`,
+  ]) {
+    rateStore.delete(key);
+  }
+
+  const admin = createSupabaseAdminClient();
+  if (admin && deletedDocObjects.length > 0) {
+    const byBucket = new Map<string, string[]>();
+    for (const doc of deletedDocObjects) {
+      const list = byBucket.get(doc.bucket) ?? [];
+      list.push(doc.objectKey);
+      byBucket.set(doc.bucket, list);
+    }
+    for (const [bucket, keys] of byBucket.entries()) {
+      await admin.storage.from(bucket).remove(keys).catch(() => undefined);
+    }
+  }
+
+  if (isSupabaseAuthConfigured()) {
+    if (admin) {
+      const { error: delErr } = await admin.auth.admin.deleteUser(session.sub);
+      if (delErr) {
+        return { ok: false, status: 500, error: "Unable to delete Supabase authentication account." };
+      }
+    }
+    const supabase = await createSupabaseServerClient();
+    await supabase.auth.signOut().catch(() => undefined);
+  }
+
+  recordAuditEvent(
+    "Privacy Governance",
+    "DPDP_ACCOUNT_DELETED",
+    session.sub,
+    `Completed DPDP account erasure and anonymization for ${session.sub}.`,
+  );
+
+  return {
+    ok: true,
+    deletedUserId: session.sub,
+    deletedDocumentsCount: deletedDocObjects.length,
+  };
+}
+
 /* ==================== REQUEST SESSION & VERIFICATION ENFORCEMENT ==================== */
+
+function extractMfaProof(request: NextRequest, expectedSub: string): boolean {
+  const cookieVal = request.cookies.get(MFA_PROOF_COOKIE_NAME)?.value?.trim();
+  if (cookieVal && verifyMfaProofCookie(cookieVal, expectedSub)) {
+    return true;
+  }
+  const headerVal = request.headers.get("x-ycs-mfa-proof")?.trim();
+  if (headerVal && verifyMfaProofCookie(headerVal, expectedSub)) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Resolves the verified caller session from:
@@ -2111,7 +3287,10 @@ export async function resolveRequestSession(
         if (mapped.accountStatus === "suspended") {
           return null;
         }
-        return toSessionFromPublicUser(mapped);
+        const mfaVerified = mapped.mfaEnabled
+          ? extractMfaProof(request, mapped.id)
+          : true;
+        return toSessionFromPublicUser(mapped, mfaVerified);
       }
       return null;
     }
@@ -2125,7 +3304,10 @@ export async function resolveRequestSession(
         if (mapped.accountStatus === "suspended") {
           return null;
         }
-        return toSessionFromPublicUser(mapped);
+        const mfaVerified = mapped.mfaEnabled
+          ? extractMfaProof(request, mapped.id)
+          : true;
+        return toSessionFromPublicUser(mapped, mfaVerified);
       }
     } catch {
       return null;
@@ -2145,38 +3327,30 @@ export async function resolveRequestSession(
         };
       }
       const liveUser = await findFallbackAccountById(verified.sub);
-      if (liveUser) {
-        if (liveUser.accountStatus === "suspended") {
-          return null;
-        }
-        const attached = await attachEmployerMemberships(toPublicUser(liveUser));
-        return {
-          ...verified,
-          email: attached.email,
-          fullName: attached.fullName,
-          organizationId: attached.organizationId,
-          organizationName: attached.organizationName,
-          role: attached.role,
-          accountStatus: attached.accountStatus,
-          emailVerified: attached.emailVerified,
-          ...(attached.memberships ? { memberships: attached.memberships } : {}),
-        };
+      if (!liveUser) {
+        return null;
       }
-      if (verified.role === "employer") {
-        const memberships = await resolveUserMemberships(
-          verified.sub,
-          verified.organizationId,
-          verified.accountStatus,
-          verified.role,
-        );
-        const primaryActive = memberships?.find((m) => m.status === "active");
-        return {
-          ...verified,
-          organizationId: primaryActive?.organizationId ?? verified.organizationId,
-          ...(memberships ? { memberships } : {}),
-        };
+      if (liveUser.accountStatus === "suspended") {
+        return null;
       }
-      return verified;
+      const attached = await attachEmployerMemberships(toPublicUser(liveUser));
+      const mfaEnabled = Boolean(attached.mfaEnabled);
+      const mfaVerified = mfaEnabled
+        ? Boolean(verified.mfaVerified || extractMfaProof(request, attached.id))
+        : true;
+      return {
+        ...verified,
+        email: attached.email,
+        fullName: attached.fullName,
+        organizationId: attached.organizationId,
+        organizationName: attached.organizationName,
+        role: attached.role,
+        accountStatus: attached.accountStatus,
+        emailVerified: attached.emailVerified,
+        mfaEnabled,
+        mfaVerified,
+        ...(attached.memberships ? { memberships: attached.memberships } : {}),
+      };
     }
   }
 
@@ -2227,6 +3401,35 @@ export async function requireVerifiedSession(
           error:
             "Verify your email address before accessing workspace records.",
           code: "EMAIL_VERIFICATION_REQUIRED",
+        },
+        { status: 403 },
+      ),
+    };
+  }
+  if (session.mfaEnabled && !session.mfaVerified) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error: "Multi-factor authentication verification is required.",
+          code: "MFA_REQUIRED",
+        },
+        { status: 403 },
+      ),
+    };
+  }
+  if (
+    (session.role === "admin" || session.role === "staff") &&
+    !session.mfaEnabled &&
+    process.env.YCS_REQUIRE_ADMIN_MFA?.trim().toLowerCase() === "true"
+  ) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error:
+            "Two-factor authentication must be enabled on administrator and staff accounts before accessing workspace actions.",
+          code: "MFA_SETUP_REQUIRED",
         },
         { status: 403 },
       ),

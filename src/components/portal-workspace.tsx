@@ -5,6 +5,7 @@ import { Suspense, useState, type FormEvent } from "react";
 import { AuthGatePanel } from "./auth-gate-panel";
 import { useAuth, type AuthRole } from "./auth-provider";
 import { ArrowRightIcon, CheckIcon } from "./icons";
+import { AccountSecurityPanel } from "./portal/account-security-panel";
 import { AdminGovernanceView } from "./portal/admin-governance-view";
 import { CandidatePortalView } from "./portal/candidate-portal-view";
 import { EmployerPortalView } from "./portal/employer-portal-view";
@@ -41,6 +42,7 @@ function PortalWorkspaceInner() {
   } = useWorkspaceStore();
 
   const [adminViewMode, setAdminViewMode] = useState<"admin" | "staff">("admin");
+  const [showSecurityPanel, setShowSecurityPanel] = useState(false);
   const [verifyCode, setVerifyCode] = useState("");
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
@@ -166,12 +168,13 @@ function PortalWorkspaceInner() {
                   key={item}
                   type="button"
                   onClick={() => {
+                    setShowSecurityPanel(false);
                     if (user.role === "admin" && (item === "admin" || item === "staff")) {
                       setAdminViewMode(item);
                     }
                   }}
                   className={`flex w-full items-center justify-between rounded-[var(--ycs-radius-control)] px-3.5 py-2.5 text-left text-sm font-semibold transition-colors whitespace-nowrap ${
-                    activeRoleView === item
+                    !showSecurityPanel && activeRoleView === item
                       ? "bg-[var(--ycs-color-primary)] text-white"
                       : "text-[var(--ycs-color-text)] hover:bg-[var(--ycs-color-surface)]"
                   }`}
@@ -179,6 +182,17 @@ function PortalWorkspaceInner() {
                   <span>{ROLE_LABELS[item]}</span>
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setShowSecurityPanel(true)}
+                className={`flex w-full items-center justify-between rounded-[var(--ycs-radius-control)] px-3.5 py-2.5 text-left text-sm font-semibold transition-colors whitespace-nowrap ${
+                  showSecurityPanel
+                    ? "bg-[var(--ycs-color-primary)] text-white"
+                    : "text-[var(--ycs-color-text)] hover:bg-[var(--ycs-color-surface)]"
+                }`}
+              >
+                <span>Security &amp; DPDP Privacy</span>
+              </button>
             </nav>
 
             <div className="mt-6 border-t border-[var(--ycs-color-border)] pt-5">
@@ -315,6 +329,25 @@ function PortalWorkspaceInner() {
             </div>
           )}
 
+          {(user.role === "admin" || user.role === "staff") &&
+            user.emailVerified &&
+            !user.mfaEnabled &&
+            !showSecurityPanel && (
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-warning)]/40 bg-amber-50/75 px-5 py-3.5 text-xs">
+                <p className="text-[var(--ycs-color-primary)]">
+                  <span className="font-semibold">Recommended Security Action:</span>{" "}
+                  Protect your {user.role} account by enabling Two-Factor Authentication (TOTP MFA).
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowSecurityPanel(true)}
+                  className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-3.5 py-1.5 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
+                >
+                  Configure MFA
+                </button>
+              </div>
+            )}
+
           {isEmailGated ? (
             <div className="mt-6 rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-8 text-center">
               <h2 className="font-display text-xl font-semibold text-[var(--ycs-color-primary)]">
@@ -327,6 +360,10 @@ function PortalWorkspaceInner() {
                 </span>
                 .
               </p>
+            </div>
+          ) : showSecurityPanel ? (
+            <div className="mt-6">
+              <AccountSecurityPanel />
             </div>
           ) : !isHydrated ? (
             <div className="mt-6 space-y-4">

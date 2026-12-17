@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  requireVerifiedSession,
+  resolveRequestSession,
+} from "@/lib/auth/session-auth";
 import {
   databaseErrorResponse,
   hydrateDomainsFromPostgres,
@@ -10,6 +13,7 @@ import {
   dispatchTransactionalEmail,
   resolveEmailLocale,
 } from "@/lib/notifications/resend-mailer";
+import { guardPublicFormSubmission } from "@/lib/security/public-form-guard";
 import {
   captureWorkspaceSnapshot,
   createEnquiry,
@@ -53,6 +57,41 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { error: "Invalid JSON payload." },
       { status: 400 },
+    );
+  }
+
+  const session = await resolveRequestSession(request);
+  const sessionVerified = Boolean(
+    session &&
+      session.emailVerified &&
+      session.accountStatus !== "suspended" &&
+      session.accountStatus !== "pending_verification",
+  );
+
+  let guard: Awaited<ReturnType<typeof guardPublicFormSubmission>>;
+  try {
+    guard = await guardPublicFormSubmission({
+      request,
+      formKey: "enquiry",
+      body,
+      submitterEmail: typeof body.email === "string" ? body.email : undefined,
+      sessionVerified,
+    });
+  } catch (error) {
+    if (isDatabasePersistenceError(error)) {
+      return databaseErrorResponse(error);
+    }
+    throw error;
+  }
+  if (!guard.ok) {
+    return NextResponse.json(
+      { error: guard.error },
+      {
+        status: guard.status,
+        headers: guard.retryAfterSeconds
+          ? { "Retry-After": String(guard.retryAfterSeconds) }
+          : undefined,
+      },
     );
   }
 

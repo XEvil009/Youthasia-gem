@@ -8,11 +8,13 @@ const {
   mockSbSignInWithPassword,
   mockSbVerifyOtp,
   mockSbResend,
+  mockSbResetPasswordForEmail,
   mockSbSignOut,
   mockAdminListUsers,
   mockAdminCreateUser,
   mockAdminUpdateUserById,
   mockAdminGetUserById,
+  mockAdminDeleteUser,
   mockVerifyBearerJwt,
 } = vi.hoisted(() => ({
   mockGetCurrentUser: vi.fn(),
@@ -20,11 +22,13 @@ const {
   mockSbSignInWithPassword: vi.fn(),
   mockSbVerifyOtp: vi.fn(),
   mockSbResend: vi.fn(),
+  mockSbResetPasswordForEmail: vi.fn(),
   mockSbSignOut: vi.fn(),
   mockAdminListUsers: vi.fn(),
   mockAdminCreateUser: vi.fn(),
   mockAdminUpdateUserById: vi.fn(),
   mockAdminGetUserById: vi.fn(),
+  mockAdminDeleteUser: vi.fn(),
   mockVerifyBearerJwt: vi.fn(),
 }));
 
@@ -39,6 +43,7 @@ vi.mock("@/lib/supabase/server", () => ({
       signInWithPassword: mockSbSignInWithPassword,
       verifyOtp: mockSbVerifyOtp,
       resend: mockSbResend,
+      resetPasswordForEmail: mockSbResetPasswordForEmail,
       signOut: mockSbSignOut,
     },
   }),
@@ -65,6 +70,7 @@ vi.mock("@/lib/supabase/admin", async () => {
             createUser: mockAdminCreateUser,
             updateUserById: mockAdminUpdateUserById,
             getUserById: mockAdminGetUserById,
+            deleteUser: mockAdminDeleteUser,
           },
         },
       };
@@ -89,13 +95,20 @@ import {
   verifySessionToken,
   verifyUserEmailCode,
 } from "./session-auth";
+import { DELETE as deleteAccount } from "@/app/api/auth/account/route";
 import { GET as getAudit } from "@/app/api/audit/route";
 import { GET as getAttendance } from "@/app/api/attendance/route";
 import { POST as postBootstrapAdmin } from "@/app/api/auth/bootstrap-admin/route";
+import { POST as postForgotPassword } from "@/app/api/auth/forgot-password/route";
 import { POST as postInvite } from "@/app/api/auth/invitations/route";
 import { POST as postLogin } from "@/app/api/auth/login/route";
+import { POST as postMfa } from "@/app/api/auth/mfa/route";
 import { POST as postRegister } from "@/app/api/auth/register/route";
+import { POST as postResetPassword } from "@/app/api/auth/reset-password/route";
 import { POST as postVerifySession } from "@/app/api/auth/session/route";
+import { generateTotpCode } from "@/lib/auth/totp";
+import { createSignedHumanChallenge } from "@/lib/security/public-form-guard";
+import { listAuditLogs } from "@/modules/platform/store";
 import { GET as getDocuments, POST as postDocuments } from "@/app/api/documents/route";
 import {
   GET as getEmployerRequirements,
@@ -137,6 +150,7 @@ function resetAuthGlobals() {
   delete process.env.YCS_ADMIN_PASSCODE;
   delete process.env.YCS_ADMIN_BOOTSTRAP_TOKEN;
   delete process.env.YCS_ADMIN_EMAIL;
+  delete process.env.YCS_REQUIRE_ADMIN_MFA;
   delete process.env.NEXT_PUBLIC_SUPABASE_URL;
   delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -320,6 +334,7 @@ describe("session-auth & API security enforcement", () => {
     ).toBe(403);
 
     // Anonymous guest POST /api/applications targeting a registered email is rejected 409
+    const spoofChallenge = createSignedHumanChallenge();
     const spoofRes = await postApplications(
       new NextRequest("http://localhost:3000/api/applications", {
         method: "POST",
@@ -332,6 +347,8 @@ describe("session-auth & API security enforcement", () => {
           currentLocation: "Kolkata",
           cvSummary: "Attempted guest application binding to another user email.",
           consentAccepted: true,
+          captchaToken: spoofChallenge.challengeToken,
+          captchaAnswer: spoofChallenge.expectedAnswerForTest,
         }),
       }),
     );
@@ -1185,5 +1202,412 @@ describe("session-auth & API security enforcement", () => {
       }),
     );
     expect(revokedCheckout.status).toBe(403);
+  });
+
+  it("Critical Problem #4a: supports anti-enumeration forgot/reset password with rate limiting and Resend dispatch", async () => {
+    process.env.RESEND_API_KEY = "re_pwd_reset_test";
+    const capturedResetCodes: string[] = [];
+    const mockFetch = vi.fn().mockImplementation((_url, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+      const match = parsed.text?.match(/\b(\d{6})\b/);
+      if (match?.[1]) capturedResetCodes.push(match[1]);
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: "re_pwd_1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", mockFetch);
+
+    // 1. Unknown email gets uniform 200 without disclosing non-existence
+    const unknownRes = await postForgotPassword(
+      new NextRequest("http://localhost:3000/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.200" },
+        body: JSON.stringify({ email: "nonexistent@example.org" }),
+      }),
+    );
+    expect(unknownRes.status).toBe(200);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    // 2. Register and verify user, then request reset code
+    const reg = await registerPublicAccount({
+      email: "reset-user@example.org",
+      fullName: "Reset Candidate",
+      password: "OldPassword#2026",
+      accountType: "candidate",
+    });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok || !reg.otpForMailerOnly) return;
+    await verifyUserEmailCode(reg.user.id, reg.otpForMailerOnly);
+
+    const reqReset = await postForgotPassword(
+      new NextRequest("http://localhost:3000/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.201" },
+        body: JSON.stringify({ email: "reset-user@example.org" }),
+      }),
+    );
+    expect(reqReset.status).toBe(200);
+    expect(capturedResetCodes).toHaveLength(1);
+
+    // 3. Wrong code gets rejected and locks on 5th try
+    const badReset = await postResetPassword(
+      new NextRequest("http://localhost:3000/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.201" },
+        body: JSON.stringify({
+          email: "reset-user@example.org",
+          code: "000000",
+          newPassword: "NewPassword#2026",
+        }),
+      }),
+    );
+    expect(badReset.status).toBe(400);
+
+    // 4. Valid code updates password, clears attempts, and rejects old password
+    const okReset = await postResetPassword(
+      new NextRequest("http://localhost:3000/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.201" },
+        body: JSON.stringify({
+          email: "reset-user@example.org",
+          code: capturedResetCodes[0],
+          newPassword: "NewPassword#2026",
+        }),
+      }),
+    );
+    expect(okReset.status).toBe(200);
+
+    const oldLogin = await loginWithCredentials({
+      email: "reset-user@example.org",
+      password: "OldPassword#2026",
+      clientIpKey: "reset-ip",
+    });
+    expect(oldLogin.ok).toBe(false);
+
+    const newLogin = await loginWithCredentials({
+      email: "reset-user@example.org",
+      password: "NewPassword#2026",
+      clientIpKey: "reset-ip",
+    });
+    expect(newLogin.ok).toBe(true);
+
+    // Replaying the same reset code is rejected
+    const replayReset = await postResetPassword(
+      new NextRequest("http://localhost:3000/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.201" },
+        body: JSON.stringify({
+          email: "reset-user@example.org",
+          code: capturedResetCodes[0],
+          newPassword: "AnotherPassword#2026",
+        }),
+      }),
+    );
+    expect(replayReset.status).toBe(400);
+    vi.unstubAllGlobals();
+  });
+
+  it("Critical Problem #4b: enforces TOTP MFA enrollment, step-2 login challenge, replay guard, and recovery codes for staff/admin", async () => {
+    process.env.YCS_ADMIN_BOOTSTRAP_TOKEN = "BootstrapMfa#2026";
+    const admin = await bootstrapFirstAdmin({
+      email: "mfa-admin@ycs.example.org",
+      fullName: "MFA Admin",
+      password: "AdminPassword#2026",
+      bootstrapToken: "BootstrapMfa#2026",
+    });
+    expect(admin.ok).toBe(true);
+    if (!admin.ok || !admin.token) return;
+
+    // When YCS_REQUIRE_ADMIN_MFA=true, un-enrolled admin gets 403 MFA_SETUP_REQUIRED on workspace APIs
+    process.env.YCS_REQUIRE_ADMIN_MFA = "true";
+    const blockedWithoutMfa = await getAudit(
+      new NextRequest("http://localhost:3000/api/audit", {
+        headers: { Authorization: `Bearer ${admin.token}` },
+      }),
+    );
+    expect(blockedWithoutMfa.status).toBe(403);
+    expect(((await blockedWithoutMfa.json()) as { code?: string }).code).toBe("MFA_SETUP_REQUIRED");
+    delete process.env.YCS_REQUIRE_ADMIN_MFA;
+
+    // 1. Begin MFA enrollment
+    const beginRes = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${admin.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "begin_enroll" }),
+      }),
+    );
+    expect(beginRes.status).toBe(200);
+    const { secretBase32, otpAuthUri, setupToken } = (await beginRes.json()) as {
+      secretBase32: string;
+      otpAuthUri: string;
+      setupToken: string;
+    };
+    expect(otpAuthUri).toContain("otpauth://totp/");
+
+    // 2. Confirm MFA enrollment with valid TOTP at fixed timestamp t0
+    const t0 = 1_766_000_000_000;
+    vi.useFakeTimers({ now: t0 });
+    const enrollCode = generateTotpCode(secretBase32, t0);
+    const confirmRes = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${admin.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "confirm_enroll",
+          setupToken,
+          code: enrollCode,
+        }),
+      }),
+    );
+    expect(confirmRes.status).toBe(200);
+    const confirmJson = (await confirmRes.json()) as {
+      mfaEnabled: boolean;
+      recoveryCodes: string[];
+    };
+    expect(confirmJson.mfaEnabled).toBe(true);
+    expect(confirmJson.recoveryCodes).toHaveLength(8);
+
+    // 3. Password-only login now returns 403 MFA_REQUIRED + non-session challenge token
+    const step1Res = await postLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "mfa-admin@ycs.example.org",
+          password: "AdminPassword#2026",
+        }),
+      }),
+    );
+    expect(step1Res.status).toBe(403);
+    const step1Json = (await step1Res.json()) as {
+      code?: string;
+      mfaChallengeToken?: string;
+    };
+    expect(step1Json.code).toBe("MFA_REQUIRED");
+    expect(step1Json.mfaChallengeToken).toBeTruthy();
+    expect(verifySessionToken(step1Json.mfaChallengeToken!)).toBeNull();
+
+    // 4. Advance clock by 30s so next TOTP step is valid, complete login, then block replay of same step
+    const t1 = t0 + 30_000;
+    vi.setSystemTime(t1);
+    const step2Code = generateTotpCode(secretBase32, t1);
+    const step2Res = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_login",
+          mfaChallengeToken: step1Json.mfaChallengeToken,
+          code: step2Code,
+        }),
+      }),
+    );
+    expect(step2Res.status).toBe(200);
+    const step2Json = (await step2Res.json()) as { token: string };
+    expect(step2Json.token).toBeTruthy();
+
+    // Same TOTP step cannot be replayed
+    const replayRes = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_login",
+          mfaChallengeToken: step1Json.mfaChallengeToken,
+          code: step2Code,
+        }),
+      }),
+    );
+    expect(replayRes.status).toBe(401);
+
+    // 5. Recovery code logs in once, then cannot be reused
+    const recOk = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_login",
+          mfaChallengeToken: step1Json.mfaChallengeToken,
+          code: confirmJson.recoveryCodes[0],
+        }),
+      }),
+    );
+    expect(recOk.status).toBe(200);
+
+    const recReuse = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_login",
+          mfaChallengeToken: step1Json.mfaChallengeToken,
+          code: confirmJson.recoveryCodes[0],
+        }),
+      }),
+    );
+    expect(recReuse.status).toBe(401);
+
+    // Verified admin session accesses audit logs cleanly
+    const auditRes = await getAudit(
+      new NextRequest("http://localhost:3000/api/audit", {
+        headers: { Authorization: `Bearer ${step2Json.token}` },
+      }),
+    );
+    expect(auditRes.status).toBe(200);
+    vi.useRealTimers();
+  });
+
+  it("Critical Problem #4c: enforces India DPDP account erasure, guards last admin, and anonymizes PII", async () => {
+    process.env.YCS_ADMIN_BOOTSTRAP_TOKEN = "BootstrapDpdp#2026";
+    const soleAdmin = await bootstrapFirstAdmin({
+      email: "sole-admin@ycs.example.org",
+      fullName: "Sole Admin",
+      password: "AdminPassword#2026",
+      bootstrapToken: "BootstrapDpdp#2026",
+    });
+    expect(soleAdmin.ok).toBe(true);
+    if (!soleAdmin.ok || !soleAdmin.token) return;
+
+    // Cannot delete the last remaining active admin
+    const lastAdminDelete = await deleteAccount(
+      new NextRequest("http://localhost:3000/api/auth/account", {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${soleAdmin.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          currentPassword: "AdminPassword#2026",
+          confirmPhrase: "DELETE MY ACCOUNT",
+        }),
+      }),
+    );
+    expect(lastAdminDelete.status).toBe(409);
+
+    // Register & verify candidate with personal application + uploaded document
+    const candReg = await registerPublicAccount({
+      email: "dpdp-candidate@example.org",
+      fullName: "Priya Mukherjee",
+      password: "CandPassword#2026",
+      accountType: "candidate",
+    });
+    expect(candReg.ok).toBe(true);
+    if (!candReg.ok || !candReg.otpForMailerOnly) return;
+    const candVerified = await verifyUserEmailCode(candReg.user.id, candReg.otpForMailerOnly);
+    expect(candVerified.ok).toBe(true);
+    if (!candVerified.ok || !candVerified.token) return;
+
+    const candHeaders = {
+      Authorization: `Bearer ${candVerified.token}`,
+      "Content-Type": "application/json",
+    };
+
+    const appRes = await postApplications(
+      new NextRequest("http://localhost:3000/api/applications", {
+        method: "POST",
+        headers: candHeaders,
+        body: JSON.stringify({
+          jobId: "job-001",
+          candidateName: "Priya Mukherjee",
+          candidateEmail: "dpdp-candidate@example.org",
+          candidatePhone: "+91 98300 99887",
+          currentLocation: "Kolkata",
+          cvSummary: "Candidate profile before DPDP erasure request.",
+          consentAccepted: true,
+        }),
+      }),
+    );
+    expect(appRes.status).toBe(201);
+    const createdAppId = ((await appRes.json()) as { application: { id: string } }).application.id;
+
+    const docRes = await postDocuments(
+      new NextRequest("http://localhost:3000/api/documents", {
+        method: "POST",
+        headers: candHeaders,
+        body: JSON.stringify({
+          fileName: "priya-cv.pdf",
+          mimeType: "application/pdf",
+          contentBase64: Buffer.from("%PDF-1.4\n%PriyaCV\n%%EOF").toString("base64"),
+          category: "candidate_cv",
+        }),
+      }),
+    );
+    expect(docRes.status).toBe(201);
+
+    // Wrong password rejected 401
+    const wrongPw = await deleteAccount(
+      new NextRequest("http://localhost:3000/api/auth/account", {
+        method: "DELETE",
+        headers: candHeaders,
+        body: JSON.stringify({
+          currentPassword: "WrongPassword#1",
+          confirmPhrase: "DELETE MY ACCOUNT",
+        }),
+      }),
+    );
+    expect(wrongPw.status).toBe(401);
+
+    // Valid DPDP erasure deletes documents + account, anonymizes PII, and invalidates token
+    const deleteRes = await deleteAccount(
+      new NextRequest("http://localhost:3000/api/auth/account", {
+        method: "DELETE",
+        headers: candHeaders,
+        body: JSON.stringify({
+          currentPassword: "CandPassword#2026",
+          confirmPhrase: "DELETE MY ACCOUNT",
+        }),
+      }),
+    );
+    expect(deleteRes.status).toBe(200);
+    const deleteJson = (await deleteRes.json()) as { ok: boolean; deletedDocumentsCount: number };
+    expect(deleteJson.ok).toBe(true);
+    expect(deleteJson.deletedDocumentsCount).toBe(1);
+
+    // Deleted user's bearer token is immediately rejected (401)
+    const afterDeleteMe = await getApplications(
+      new NextRequest("http://localhost:3000/api/applications", {
+        headers: { Authorization: `Bearer ${candVerified.token}` },
+      }),
+    );
+    expect(afterDeleteMe.status).toBe(401);
+
+    // Admin inspects applications & documents: document gone, application PII anonymized, audit logged without email PII
+    const adminApps = (await (
+      await getApplications(
+        new NextRequest("http://localhost:3000/api/applications", {
+          headers: { Authorization: `Bearer ${soleAdmin.token}` },
+        }),
+      )
+    ).json()) as {
+      applications: Array<{ id: string; candidateName: string; candidateEmail: string; cvSummary: string }>;
+    };
+    const erasedApp = adminApps.applications.find((a) => a.id === createdAppId);
+    expect(erasedApp?.candidateName).toBe("Erased User (DPDP)");
+    expect(erasedApp?.candidateEmail).toContain("@erased.invalid");
+
+    const adminDocs = (await (
+      await getDocuments(
+        new NextRequest("http://localhost:3000/api/documents", {
+          headers: { Authorization: `Bearer ${soleAdmin.token}` },
+        }),
+      )
+    ).json()) as { documents: Array<{ fileName: string }> };
+    expect(adminDocs.documents.some((d) => d.fileName === "priya-cv.pdf")).toBe(false);
+
+    const dpdpAudit = listAuditLogs().find(
+      (a) => a.action === "DPDP_ACCOUNT_DELETED" && a.targetRef === candReg.user.id,
+    );
+    expect(dpdpAudit).toBeDefined();
+    expect(dpdpAudit?.summary).not.toContain("dpdp-candidate@example.org");
   });
 });

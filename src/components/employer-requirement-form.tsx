@@ -1,15 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { YCS_SERVICES } from "@/modules/platform/data";
 import type {
   EmployerRequirementRecord,
   WorkMode,
 } from "@/modules/platform/types";
+import { useAuth } from "./auth-provider";
 import { CheckIcon } from "./icons";
 import { YcsMapsScope } from "./maps/google-maps-provider";
 import { PlaceLocationInput } from "./maps/place-location-input";
+import {
+  PublicFormCaptcha,
+  type PublicCaptchaFields,
+} from "./public-form-captcha";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
 const WORK_MODES: readonly WorkMode[] = [
@@ -20,6 +25,7 @@ const WORK_MODES: readonly WorkMode[] = [
 ];
 
 export function EmployerRequirementForm() {
+  const { authFetch } = useAuth();
   const { addRequirementRecord } = useWorkspaceStore();
 
   const [organizationName, setOrganizationName] = useState("");
@@ -34,9 +40,20 @@ export function EmployerRequirementForm() {
   const [budgetSummary, setBudgetSummary] = useState("");
   const [notes, setNotes] = useState("");
   const [consentAccepted, setConsentAccepted] = useState(false);
+  const [captchaFields, setCaptchaFields] = useState<PublicCaptchaFields>({
+    captchaToken: "",
+    captchaAnswer: "",
+    websiteUrl: "",
+    ready: false,
+  });
+  const [captchaRefresh, setCaptchaRefresh] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<EmployerRequirementRecord | null>(null);
+
+  const handleCaptchaChange = useCallback((fields: PublicCaptchaFields) => {
+    setCaptchaFields(fields);
+  }, []);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -58,10 +75,14 @@ export function EmployerRequirementForm() {
       setErrorMessage("Please confirm the verification & service review acknowledgement.");
       return;
     }
+    if (!captchaFields.ready) {
+      setErrorMessage("Please complete the human verification check before submitting.");
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const response = await fetch("/api/employer-requirements", {
+      const response = await authFetch("/api/employer-requirements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -77,6 +98,9 @@ export function EmployerRequirementForm() {
           budgetSummary,
           notes,
           consentAccepted,
+          captchaToken: captchaFields.captchaToken,
+          captchaAnswer: captchaFields.captchaAnswer,
+          websiteUrl: captchaFields.websiteUrl,
         }),
       });
       const payload = (await response.json()) as {
@@ -85,6 +109,7 @@ export function EmployerRequirementForm() {
       };
 
       if (!response.ok || !payload.requirement) {
+        setCaptchaRefresh((n) => n + 1);
         setErrorMessage(
           payload.error ?? "Unable to submit hiring requirement. Please check all required fields.",
         );
@@ -101,7 +126,9 @@ export function EmployerRequirementForm() {
       setBudgetSummary("");
       setNotes("");
       setConsentAccepted(false);
+      setCaptchaRefresh((n) => n + 1);
     } catch {
+      setCaptchaRefresh((n) => n + 1);
       setErrorMessage("Network error while submitting requirement. Please try again.");
     } finally {
       setSubmitting(false);
@@ -348,6 +375,13 @@ export function EmployerRequirementForm() {
         <label htmlFor="req-consent" className="text-xs leading-relaxed text-[var(--ycs-color-muted)]">
           I confirm I am authorized to submit this hiring requirement and understand YCS requires organization verification and scope approval before vacancy publication.
         </label>
+      </div>
+
+      <div className="mt-4">
+        <PublicFormCaptcha
+          refreshSignal={captchaRefresh}
+          onChange={handleCaptchaChange}
+        />
       </div>
 
       <div className="mt-6 flex justify-end">

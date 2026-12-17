@@ -117,9 +117,14 @@ describe("ycs-repository durability, scoped hydration, and fail-closed persisten
       return { rows: [] };
     };
 
+    const { createSignedHumanChallenge } = await import("@/lib/security/public-form-guard");
+    const challenge = createSignedHumanChallenge();
     const req = new NextRequest("http://localhost:3000/api/enquiries", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": "198.51.100.250",
+      },
       body: JSON.stringify({
         name: "Arjun Chatterjee",
         email: "arjun.chatterjee@example.com",
@@ -127,6 +132,8 @@ describe("ycs-repository durability, scoped hydration, and fail-closed persisten
         category: "Employer Hiring Requirement",
         message: "We need 3 quality inspectors at our Dankuni plant this month.",
         consentAccepted: true,
+        captchaToken: challenge.challengeToken,
+        captchaAnswer: challenge.expectedAnswerForTest,
       }),
     });
 
