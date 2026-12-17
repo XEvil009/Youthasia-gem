@@ -33,6 +33,7 @@ import type {
   LeaveRequestRecord,
   LeaveRequestStatus,
   NotificationPreferenceRecord,
+  OrganizationRecord,
   OutboxEventRecord,
   PartnerReferralRecord,
   PartnerStatus,
@@ -72,6 +73,7 @@ interface WorkspaceStoreValue {
   candidateProfile: CandidateProfileDraft;
   updateCandidateProfile: (next: CandidateProfileDraft) => void;
   jobs: YcsJob[];
+  organizations: OrganizationRecord[];
   enquiries: EnquiryRecord[];
   applications: JobApplicationRecord[];
   requirements: EmployerRequirementRecord[];
@@ -213,6 +215,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
   const [jobs, setJobs] = useState<YcsJob[]>(
     () => YCS_JOBS.filter((j) => j.status === "Published"),
   );
+  const [organizations, setOrganizations] = useState<OrganizationRecord[]>([]);
   // Private operational collections stay empty until verified session authentication succeeds
   const [enquiries, setEnquiries] = useState<EnquiryRecord[]>([]);
   const [applications, setApplications] = useState<JobApplicationRecord[]>([]);
@@ -397,6 +400,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         user.accountStatus === "suspended"
       ) {
         if (active) {
+          setOrganizations([]);
           setEnquiries([]);
           setApplications([]);
           setRequirements([]);
@@ -444,6 +448,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           ntfRes,
           docRes,
           payOrdRes,
+          orgRes,
         ] = await Promise.all([
           authFetch("/api/applications"),
           authFetch("/api/interviews"),
@@ -469,10 +474,17 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
           isStaffOrAdmin || isEmployer
             ? authFetch("/api/payments/razorpay/order")
             : Promise.resolve(null),
+          isStaffOrAdmin || isEmployer
+            ? authFetch("/api/organizations")
+            : Promise.resolve(null),
         ]);
 
         if (!active) return;
 
+        if (orgRes?.ok) {
+          const data = (await orgRes.json()) as { organizations?: OrganizationRecord[] };
+          setOrganizations(Array.isArray(data.organizations) ? data.organizations : []);
+        }
         if (appRes?.ok) {
           const data = (await appRes.json()) as { applications?: JobApplicationRecord[] };
           setApplications(Array.isArray(data.applications) ? data.applications : []);
@@ -1495,6 +1507,7 @@ export function WorkspaceStoreProvider({ children }: { children: ReactNode }) {
         candidateProfile: effectiveCandidateProfile,
         updateCandidateProfile,
         jobs,
+        organizations,
         enquiries,
         applications,
         requirements,

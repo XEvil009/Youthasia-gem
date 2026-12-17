@@ -40,6 +40,7 @@ describe("In-App Notifications, Outbox & Scoped INR Payslips", () => {
       email: "new.hr@bengalprecision.example.org",
       role: "employer",
       accountStatus: "pending_review",
+      organizationId: "org-bpc-howrah",
       organizationName: "Bengal Precision Components",
     });
     expect(pendingEmployer.some((n) => n.id === "ntf-seed-3")).toBe(false);
@@ -94,12 +95,33 @@ describe("In-App Notifications, Outbox & Scoped INR Payslips", () => {
     ).toBe(true);
 
     const invRes = createInvoice({
+      organizationId: "org-eds-kolkata",
       clientOrganization: "Eastern Digital Systems Pvt. Ltd.",
       serviceDescription: "Q4 Technical Staffing Retainer",
       subtotalInr: 50000,
     });
     expect(invRes.ok).toBe(true);
     if (!invRes.ok) return;
+
+    const edsNotices = listScopedNotifications({
+      email: "talent@easterndigital.example.org",
+      role: "employer",
+      accountStatus: "active",
+      organizationId: "org-eds-kolkata",
+      organizationName: "Eastern Digital Systems Pvt. Ltd.",
+    });
+    expect(edsNotices.some((n) => n.relatedRef === invRes.record.invoiceNumber)).toBe(true);
+
+    const sameNameDifferentOrgNotices = listScopedNotifications({
+      email: "talent@eds-other.example.org",
+      role: "employer",
+      accountStatus: "active",
+      organizationId: "org-eds-other",
+      organizationName: "Eastern Digital Systems Pvt. Ltd.",
+    });
+    expect(
+      sameNameDifferentOrgNotices.some((n) => n.relatedRef === invRes.record.invoiceNumber),
+    ).toBe(false);
 
     const outbox = listOutboxEvents();
     const invEvt = outbox.find((e) => e.targetRef === invRes.record.invoiceNumber);

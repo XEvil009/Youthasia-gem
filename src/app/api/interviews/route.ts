@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  type SessionPayload,
+} from "@/lib/auth/session-auth";
 import {
   databaseErrorResponse,
   hydrateDomainsFromPostgres,
@@ -18,12 +22,26 @@ import {
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
+  hasEmployerOrganizationAccess,
   listApplications,
   listInterviews,
   restoreWorkspaceSnapshot,
   updateInterview,
 } from "@/modules/platform/store";
-import type { InterviewStatus } from "@/modules/platform/types";
+import type { InterviewStatus, SearchSessionScope } from "@/modules/platform/types";
+
+function toSessionScope(session: SessionPayload): SearchSessionScope {
+  return {
+    userId: session.sub,
+    email: session.email,
+    role: session.role,
+    accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
+    organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
+  };
+}
 
 const ALLOWED_STATUSES: readonly InterviewStatus[] = [
   "Scheduled",
@@ -39,7 +57,11 @@ export async function GET(request: NextRequest) {
 
   try {
     await hydrateDomainsFromPostgres(
-      session.role === "candidate" ? ["interviews", "applications"] : ["interviews"],
+      session.role === "candidate"
+        ? ["interviews", "applications"]
+        : session.role === "employer"
+          ? ["interviews", "organizations"]
+          : ["interviews"],
     );
   } catch (error) {
     return databaseErrorResponse(error);
@@ -64,13 +86,10 @@ export async function GET(request: NextRequest) {
   }
 
   if (session.role === "employer") {
-    if (session.accountStatus !== "active" || !session.organizationName) {
-      return NextResponse.json({ interviews: [] });
-    }
-    const org = session.organizationName.toLowerCase();
+    const scope = toSessionScope(session);
     return NextResponse.json({
-      interviews: allInterviews.filter(
-        (item) => item.employerDisplay.toLowerCase() === org,
+      interviews: allInterviews.filter((item) =>
+        hasEmployerOrganizationAccess(scope, item.organizationId),
       ),
     });
   }

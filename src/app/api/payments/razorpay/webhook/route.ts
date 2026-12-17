@@ -165,11 +165,11 @@ export async function POST(request: NextRequest) {
   if (result.paymentOrder && result.invoice) {
     hydrateWorkspaceSnapshot({});
     if (!result.idempotentDuplicate && result.invoice.status === "Paid") {
-      const orgContact = listEmployerRequirements().find(
-        (req) =>
-          req.organizationName.toLowerCase() ===
-          result.invoice!.clientOrganization.toLowerCase(),
-      )?.contactEmail;
+      const orgContact = result.invoice.organizationId
+        ? listEmployerRequirements().find(
+            (req) => req.organizationId === result.invoice!.organizationId,
+          )?.contactEmail
+        : undefined;
 
       if (orgContact) {
         await dispatchTransactionalEmail({

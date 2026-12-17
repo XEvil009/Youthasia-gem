@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  type SessionPayload,
+} from "@/lib/auth/session-auth";
 import {
   databaseErrorResponse,
+  dbFindActiveOrganizationContactEmail,
   hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   isDatabasePersistenceError,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
@@ -13,12 +19,13 @@ import {
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
+  hasEmployerOrganizationAccess,
   listEmployerRequirements,
   listInvoices,
   restoreWorkspaceSnapshot,
   updateInvoice,
 } from "@/modules/platform/store";
-import type { InvoiceStatus } from "@/modules/platform/types";
+import type { InvoiceStatus, SearchSessionScope } from "@/modules/platform/types";
 
 const ALLOWED_STATUSES: readonly InvoiceStatus[] = [
   "Draft",
@@ -27,13 +34,28 @@ const ALLOWED_STATUSES: readonly InvoiceStatus[] = [
   "Overdue",
 ];
 
+function toSessionScope(session: SessionPayload): SearchSessionScope {
+  return {
+    userId: session.sub,
+    email: session.email,
+    role: session.role,
+    accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
+    organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
+  };
+}
+
 export async function GET(request: NextRequest) {
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
   try {
-    await hydrateDomainsFromPostgres(["invoices"]);
+    await hydrateDomainsFromPostgres(
+      session.role === "employer" ? ["invoices", "organizations"] : ["invoices"],
+    );
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -44,13 +66,10 @@ export async function GET(request: NextRequest) {
   }
 
   if (session.role === "employer") {
-    if (session.accountStatus !== "active" || !session.organizationName) {
-      return NextResponse.json({ invoices: [] });
-    }
-    const org = session.organizationName.toLowerCase();
+    const scope = toSessionScope(session);
     return NextResponse.json({
-      invoices: allInvoices.filter(
-        (inv) => inv.clientOrganization.toLowerCase() === org,
+      invoices: allInvoices.filter((inv) =>
+        hasEmployerOrganizationAccess(scope, inv.organizationId),
       ),
     });
   }
@@ -73,7 +92,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    await hydrateDomainsFromPostgres(["invoices", "requirements"]);
+    await hydrateDomainsFromPostgres(["invoices", "organizations", "requirements"]);
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -101,11 +120,22 @@ export async function POST(request: NextRequest) {
     return databaseErrorResponse(error);
   }
 
-  const orgContact = listEmployerRequirements().find(
-    (req) =>
-      req.organizationName.toLowerCase() ===
-      result.record.clientOrganization.toLowerCase(),
-  )?.contactEmail;
+  let orgContact: string | undefined;
+  if (result.record.organizationId) {
+    if (await isDatabaseConfigured()) {
+      const dbContact = await dbFindActiveOrganizationContactEmail(
+        result.record.organizationId,
+      );
+      if (dbContact) {
+        orgContact = dbContact;
+      }
+    }
+    if (!orgContact) {
+      orgContact = listEmployerRequirements().find(
+        (req) => req.organizationId === result.record.organizationId,
+      )?.contactEmail;
+    }
+  }
 
   if (orgContact) {
     try {

@@ -99,11 +99,25 @@ describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliat
         email: "talent@easterndigital.example.org",
         role: "employer",
         accountStatus: "active",
+        organizationId: "org-eds-kolkata",
         organizationName: "Eastern Digital Systems Pvt. Ltd.",
       },
       "doc-seed-1",
     );
     expect(employerShortlistRead?.id).toBe("doc-seed-1");
+
+    // Different organization sharing identical display name MUST NOT read doc-seed-1 or doc-seed-2
+    const sameNameImpostorRead = getScopedDocumentById(
+      {
+        email: "impostor@easterndigital-clone.example.org",
+        role: "employer",
+        accountStatus: "active",
+        organizationId: "org-eds-impostor",
+        organizationName: "Eastern Digital Systems Pvt. Ltd.",
+      },
+      "doc-seed-1",
+    );
+    expect(sameNameImpostorRead).toBeNull();
 
     // Pending employer cannot read organization MSA doc-seed-2
     const pendingEmployerRead = getScopedDocumentById(
@@ -111,6 +125,7 @@ describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliat
         email: "pending@bengalprecision.example.org",
         role: "employer",
         accountStatus: "pending_review",
+        organizationId: "org-bpc-howrah",
         organizationName: "Bengal Precision Components",
       },
       "doc-seed-2",
@@ -336,6 +351,7 @@ describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliat
     expect(verifyRazorpayWebhookSignature(rawBody, validSig, secret).verified).toBe(true);
 
     const invRes = createInvoice({
+      organizationId: "org-bpc-howrah",
       clientOrganization: "Bengal Precision Components",
       serviceDescription: "Razorpay Webhook Integration Cycle",
       subtotalInr: 50000,
@@ -390,10 +406,22 @@ describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliat
       email: "hr@bengalprecision.example.org",
       role: "employer",
       accountStatus: "active",
+      organizationId: "org-bpc-howrah",
       organizationName: "Bengal Precision Components",
     });
     expect(
       employerAlerts.some((n) => n.relatedRef === invRes.record.invoiceNumber),
     ).toBe(true);
+
+    const sameNameOtherOrgAlerts = listScopedNotifications({
+      email: "hr@bengalprecision-other.example.org",
+      role: "employer",
+      accountStatus: "active",
+      organizationId: "org-bpc-other",
+      organizationName: "Bengal Precision Components",
+    });
+    expect(
+      sameNameOtherOrgAlerts.some((n) => n.relatedRef === invRes.record.invoiceNumber),
+    ).toBe(false);
   });
 });

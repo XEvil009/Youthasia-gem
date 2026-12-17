@@ -132,6 +132,7 @@ describe("HR attendance, leave approvals, payroll integration & role-scoped sear
         email: "hr@bengalprecision.example.org",
         role: "employer",
         accountStatus: "pending_review",
+        organizationId: "org-bpc-howrah",
         organizationName: "Bengal Precision Components",
       },
       "Subhajit",
@@ -148,17 +149,33 @@ describe("HR attendance, leave approvals, payroll integration & role-scoped sear
         email: "hr@bengalprecision.example.org",
         role: "employer",
         accountStatus: "active",
+        organizationId: "org-bpc-howrah",
         organizationName: "Bengal Precision Components",
       },
       "December 2026",
       "payroll",
     );
+    expect(activeEmployer.results.length).toBeGreaterThan(0);
     expect(activeEmployer.results.every((r) => r.subtitle.includes("Bengal Precision"))).toBe(
       true,
     );
     expect(activeEmployer.results.some((r) => r.subtitle.includes("Eastern Digital"))).toBe(
       false,
     );
+
+    // Employer sharing identical display name but different organizationId sees zero records
+    const duplicateNameEmployer = searchPortalRecords(
+      {
+        email: "hr@bengalprecision-clone.example.org",
+        role: "employer",
+        accountStatus: "active",
+        organizationId: "org-bpc-clone",
+        organizationName: "Bengal Precision Components",
+      },
+      "December 2026",
+      "payroll",
+    );
+    expect(duplicateNameEmployer.results).toHaveLength(0);
 
     // Suspended accounts always get empty results
     const suspended = searchPortalRecords(

@@ -19,7 +19,9 @@ import {
   captureWorkspaceSnapshot,
   createDocumentRecord,
   deleteDocumentRecord,
+  getActiveEmployerOrganizationIds,
   getLatestAuditLogs,
+  getOrganizationById,
   getScopedDocumentById,
   listScopedDocuments,
   restoreWorkspaceSnapshot,
@@ -39,7 +41,9 @@ function toSessionScope(session: SessionPayload): SearchSessionScope {
     role: session.role,
     accountStatus: session.accountStatus,
     emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
     organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
   };
 }
 
@@ -50,7 +54,9 @@ export async function GET(request: NextRequest) {
 
   try {
     await hydrateDomainsFromPostgres(
-      session.role === "employer" ? ["documents", "applications"] : ["documents"],
+      session.role === "employer"
+        ? ["documents", "applications", "organizations"]
+        : ["documents"],
     );
   } catch (error) {
     return databaseErrorResponse(error);
@@ -100,12 +106,28 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const scope = toSessionScope(session);
+  if (session.role === "employer") {
+    try {
+      await hydrateDomainsFromPostgres(["organizations"]);
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
+    if (getActiveEmployerOrganizationIds(scope).size === 0) {
+      return NextResponse.json(
+        { error: "Employer verification is required before uploading compliance contracts." },
+        { status: 403 },
+      );
+    }
+  }
+
   const contentType = request.headers.get("content-type") ?? "";
   let fileName = "";
   let mimeType = "";
   let buffer: Buffer | null = null;
   let rawCategory = "";
   let relatedRef = "";
+  let requestedOrganizationId = "";
 
   if (contentType.includes("multipart/form-data")) {
     let formData: FormData;
@@ -123,6 +145,7 @@ export async function POST(request: NextRequest) {
     buffer = Buffer.from(await file.arrayBuffer());
     rawCategory = String(formData.get("category") ?? "");
     relatedRef = String(formData.get("relatedRef") ?? "");
+    requestedOrganizationId = String(formData.get("organizationId") ?? "");
   } else {
     let body: {
       fileName?: unknown;
@@ -130,6 +153,7 @@ export async function POST(request: NextRequest) {
       contentBase64?: unknown;
       category?: unknown;
       relatedRef?: unknown;
+      organizationId?: unknown;
     };
     try {
       body = (await request.json()) as typeof body;
@@ -142,6 +166,8 @@ export async function POST(request: NextRequest) {
     buffer = b64 ? Buffer.from(b64, "base64") : Buffer.alloc(0);
     rawCategory = typeof body.category === "string" ? body.category : "";
     relatedRef = typeof body.relatedRef === "string" ? body.relatedRef : "";
+    requestedOrganizationId =
+      typeof body.organizationId === "string" ? body.organizationId.trim() : "";
   }
 
   const category = ALLOWED_CATEGORIES.includes(rawCategory as DocumentCategory)
@@ -189,6 +215,21 @@ export async function POST(request: NextRequest) {
       ? "Employer Portal"
       : "Candidate Portal";
 
+  let boundOrganizationId = session.organizationId;
+  let boundOrganizationName = session.organizationName;
+  if (hasAllowedRole(session, ["staff", "admin"]) && requestedOrganizationId) {
+    boundOrganizationId = requestedOrganizationId;
+    try {
+      await hydrateDomainsFromPostgres(["organizations"]);
+      const matchedOrg = getOrganizationById(requestedOrganizationId);
+      if (matchedOrg) {
+        boundOrganizationName = matchedOrg.displayName;
+      }
+    } catch {
+      // Preserve session organizationName if org lookup fails
+    }
+  }
+
   const snapshot = captureWorkspaceSnapshot(["documents", "auditLogs"]);
   const doc = createDocumentRecord({
     bucket,
@@ -198,7 +239,8 @@ export async function POST(request: NextRequest) {
     sizeBytes: validation.sizeBytes,
     category,
     ownerEmail: session.email,
-    organizationName: session.organizationName,
+    organizationId: boundOrganizationId,
+    organizationName: boundOrganizationName,
     relatedRef,
     sha256Checksum: validation.sha256Checksum,
     storageMode: stored.storageMode,

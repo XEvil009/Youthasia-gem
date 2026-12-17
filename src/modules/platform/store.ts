@@ -11,6 +11,8 @@ import {
   INITIAL_INVOICES,
   INITIAL_LEAVE_REQUESTS,
   INITIAL_NOTIFICATIONS,
+  INITIAL_ORGANIZATION_MEMBERSHIPS,
+  INITIAL_ORGANIZATIONS,
   INITIAL_OUTBOX_EVENTS,
   INITIAL_PARTNERS,
   INITIAL_PAYMENT_ORDERS,
@@ -57,6 +59,11 @@ import type {
   NotificationCategory,
   NotificationPreferenceRecord,
   NotificationPriority,
+  OrganizationMembershipRecord,
+  OrganizationMembershipState,
+  OrganizationRecord,
+  OrganizationStatus,
+  OrganizationVerificationStatus,
   OutboxDeliveryStatus,
   OutboxEventRecord,
   PartnerReferralRecord,
@@ -79,6 +86,8 @@ import type {
 } from "./types";
 
 const globalForYcsStore = globalThis as typeof globalThis & {
+  __ycsOrganizations?: OrganizationRecord[];
+  __ycsOrganizationMemberships?: OrganizationMembershipRecord[];
   __ycsJobs?: YcsJob[];
   __ycsEnquiries?: EnquiryRecord[];
   __ycsApplications?: JobApplicationRecord[];
@@ -101,6 +110,22 @@ const globalForYcsStore = globalThis as typeof globalThis & {
   __ycsDocumentBlobs?: Record<string, { base64: string; mimeType: string; fileName: string }>;
   __ycsPaymentOrders?: PaymentOrderRecord[];
 };
+
+function getOrganizationStore(): OrganizationRecord[] {
+  if (!globalForYcsStore.__ycsOrganizations) {
+    globalForYcsStore.__ycsOrganizations = INITIAL_ORGANIZATIONS.map((item) => ({ ...item }));
+  }
+  return globalForYcsStore.__ycsOrganizations;
+}
+
+function getMembershipStore(): OrganizationMembershipRecord[] {
+  if (!globalForYcsStore.__ycsOrganizationMemberships) {
+    globalForYcsStore.__ycsOrganizationMemberships = INITIAL_ORGANIZATION_MEMBERSHIPS.map(
+      (item) => ({ ...item }),
+    );
+  }
+  return globalForYcsStore.__ycsOrganizationMemberships;
+}
 
 function getJobStore(): YcsJob[] {
   if (!globalForYcsStore.__ycsJobs) {
@@ -371,6 +396,157 @@ function isPreferenceEnabledForCategory(
   return true;
 }
 
+/* ==================== ORGANIZATIONS & TENANT MEMBERSHIP ISOLATION ==================== */
+
+export function listOrganizations(): OrganizationRecord[] {
+  return getOrganizationStore().map((item) => ({ ...item }));
+}
+
+export function getOrganizationById(id: string): OrganizationRecord | null {
+  const clean = id.trim();
+  if (!clean) return null;
+  const found = getOrganizationStore().find((item) => item.id === clean);
+  return found ? { ...found } : null;
+}
+
+export function createOrganizationRecord(input: {
+  id?: string;
+  displayName: string;
+  legalName?: string;
+  status?: OrganizationStatus;
+  verificationStatus?: OrganizationVerificationStatus;
+  createdByUserId?: string;
+}): OrganizationRecord {
+  const cleanName = input.displayName.trim();
+  const id = input.id?.trim() || nextEntityId("org");
+  const existing = getOrganizationStore().find((item) => item.id === id);
+  if (existing) {
+    return { ...existing };
+  }
+  const record: OrganizationRecord = {
+    id,
+    displayName: cleanName,
+    legalName: input.legalName?.trim() || cleanName,
+    status: input.status ?? "pending_review",
+    verificationStatus: input.verificationStatus ?? "pending",
+    ...(input.createdByUserId ? { createdByUserId: input.createdByUserId } : {}),
+    createdAt: new Date().toISOString(),
+  };
+  getOrganizationStore().unshift(record);
+  return { ...record };
+}
+
+export function updateOrganizationStatus(
+  id: string,
+  updates: {
+    status?: OrganizationStatus;
+    verificationStatus?: OrganizationVerificationStatus;
+  },
+): OrganizationRecord | null {
+  const target = getOrganizationStore().find((item) => item.id === id.trim());
+  if (!target) return null;
+  if (updates.status) target.status = updates.status;
+  if (updates.verificationStatus) target.verificationStatus = updates.verificationStatus;
+  return { ...target };
+}
+
+export function listOrganizationMemberships(
+  userId?: string,
+): OrganizationMembershipRecord[] {
+  const cleanUserId = userId?.trim();
+  return getMembershipStore()
+    .filter((item) => (cleanUserId ? item.userId === cleanUserId : true))
+    .map((item) => ({ ...item }));
+}
+
+export function setOrganizationMembership(input: {
+  organizationId: string;
+  userId: string;
+  memberRole?: "employer_admin" | "employer_member";
+  status: OrganizationMembershipState;
+}): OrganizationMembershipRecord {
+  const orgId = input.organizationId.trim();
+  const userId = input.userId.trim();
+  const nowIso = new Date().toISOString();
+  const store = getMembershipStore();
+  const existing = store.find(
+    (item) => item.organizationId === orgId && item.userId === userId,
+  );
+  if (existing) {
+    if (input.memberRole) existing.memberRole = input.memberRole;
+    existing.status = input.status;
+    existing.updatedAt = nowIso;
+    return { ...existing };
+  }
+  const record: OrganizationMembershipRecord = {
+    id: nextEntityId("mem"),
+    organizationId: orgId,
+    userId,
+    memberRole: input.memberRole ?? "employer_admin",
+    status: input.status,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.unshift(record);
+  return { ...record };
+}
+
+export function getActiveEmployerOrganizationIds(
+  scope: SearchSessionScope,
+): Set<string> {
+  const allowed = new Set<string>();
+  if (
+    scope.role !== "employer" ||
+    scope.accountStatus !== "active" ||
+    scope.emailVerified === false
+  ) {
+    return allowed;
+  }
+
+  const candidateOrgIds: string[] = [];
+  if (Array.isArray(scope.organizationMemberships)) {
+    for (const mem of scope.organizationMemberships) {
+      if (mem.status === "active" && mem.organizationId.trim()) {
+        candidateOrgIds.push(mem.organizationId.trim());
+      }
+    }
+  } else if (scope.userId) {
+    const storeMemberships = getMembershipStore().filter(
+      (item) => item.userId === scope.userId,
+    );
+    if (storeMemberships.length > 0) {
+      for (const mem of storeMemberships) {
+        if (mem.status === "active" && mem.organizationId.trim()) {
+          candidateOrgIds.push(mem.organizationId.trim());
+        }
+      }
+    } else if (scope.organizationId?.trim()) {
+      candidateOrgIds.push(scope.organizationId.trim());
+    }
+  } else if (scope.organizationId?.trim()) {
+    candidateOrgIds.push(scope.organizationId.trim());
+  }
+
+  const orgStore = getOrganizationStore();
+  for (const orgId of candidateOrgIds) {
+    const org = orgStore.find((item) => item.id === orgId);
+    if (org && org.status !== "active") {
+      continue;
+    }
+    allowed.add(orgId);
+  }
+  return allowed;
+}
+
+export function hasEmployerOrganizationAccess(
+  scope: SearchSessionScope,
+  targetOrgId?: string | null,
+): boolean {
+  const cleanTarget = targetOrgId?.trim();
+  if (!cleanTarget) return false;
+  return getActiveEmployerOrganizationIds(scope).has(cleanTarget);
+}
+
 function dispatchNotificationEvent(input: {
   eventType: string;
   category: NotificationCategory;
@@ -381,6 +557,7 @@ function dispatchNotificationEvent(input: {
   targetHref?: string;
   recipientEmail?: string;
   recipientRole?: "candidate" | "employer" | "staff" | "admin";
+  recipientOrgId?: string;
   recipientOrg?: string;
   recipientScopeLabel: string;
   outboxSummary: string;
@@ -402,6 +579,7 @@ function dispatchNotificationEvent(input: {
       referenceCode: nextReferenceCode("YCS-NTF"),
       ...(cleanEmail ? { recipientEmail: cleanEmail } : {}),
       ...(input.recipientRole ? { recipientRole: input.recipientRole } : {}),
+      ...(input.recipientOrgId ? { recipientOrgId: input.recipientOrgId } : {}),
       ...(input.recipientOrg ? { recipientOrg: input.recipientOrg } : {}),
       category: input.category,
       priority: input.priority ?? "normal",
@@ -453,6 +631,7 @@ export function listJobs(): YcsJob[] {
 
 export function createJob(input: {
   title?: unknown;
+  organizationId?: unknown;
   employerDisplay?: unknown;
   industry?: unknown;
   city?: unknown;
@@ -470,8 +649,23 @@ export function createJob(input: {
   sourceRequirementId?: unknown;
 }): { ok: true; record: YcsJob } | { ok: false; error: string } {
   const title = typeof input.title === "string" ? input.title.trim() : "";
-  const employerDisplay =
+  let organizationId =
+    typeof input.organizationId === "string" && input.organizationId.trim()
+      ? input.organizationId.trim()
+      : undefined;
+  let employerDisplay =
     typeof input.employerDisplay === "string" ? input.employerDisplay.trim() : "";
+  const reqTarget =
+    typeof input.sourceRequirementId === "string" && input.sourceRequirementId
+      ? getRequirementStore().find((item) => item.id === input.sourceRequirementId)
+      : undefined;
+  if (!organizationId && reqTarget?.organizationId) {
+    organizationId = reqTarget.organizationId;
+  }
+  if (!employerDisplay && organizationId) {
+    employerDisplay =
+      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ?? "";
+  }
   const industry =
     typeof input.industry === "string" && input.industry.trim()
       ? input.industry.trim()
@@ -561,6 +755,7 @@ export function createJob(input: {
     id,
     slug,
     title,
+    ...(organizationId ? { organizationId } : {}),
     employerDisplay,
     industry,
     city,
@@ -595,13 +790,8 @@ export function createJob(input: {
 
   getJobStore().unshift(record);
 
-  if (typeof input.sourceRequirementId === "string" && input.sourceRequirementId) {
-    const reqTarget = getRequirementStore().find(
-      (item) => item.id === input.sourceRequirementId,
-    );
-    if (reqTarget) {
-      reqTarget.status = "Approved";
-    }
+  if (reqTarget) {
+    reqTarget.status = "Approved";
   }
 
   appendAuditLog(
@@ -841,6 +1031,7 @@ export function createJobApplication(input: {
     jobId: job.id,
     jobSlug: job.slug,
     jobTitle: job.title,
+    ...(job.organizationId ? { organizationId: job.organizationId } : {}),
     employerDisplay: job.employerDisplay,
     candidateName,
     candidateEmail,
@@ -912,6 +1103,7 @@ export function listEmployerRequirements(): EmployerRequirementRecord[] {
 }
 
 export function createEmployerRequirement(input: {
+  organizationId?: unknown;
   organizationName?: unknown;
   contactName?: unknown;
   contactEmail?: unknown;
@@ -925,6 +1117,10 @@ export function createEmployerRequirement(input: {
   notes?: unknown;
   consentAccepted?: unknown;
 }): { ok: true; record: EmployerRequirementRecord } | { ok: false; error: string } {
+  const organizationId =
+    typeof input.organizationId === "string" && input.organizationId.trim()
+      ? input.organizationId.trim()
+      : undefined;
   const organizationName =
     typeof input.organizationName === "string" ? input.organizationName.trim() : "";
   const contactName =
@@ -978,6 +1174,7 @@ export function createEmployerRequirement(input: {
   const record: EmployerRequirementRecord = {
     id: nextEntityId("req"),
     referenceCode: nextReferenceCode("YCS-REQ"),
+    ...(organizationId ? { organizationId } : {}),
     organizationName,
     contactName,
     contactEmail,
@@ -1027,6 +1224,7 @@ export function updateEmployerRequirementStatus(
     relatedRef: target.referenceCode,
     recipientEmail: target.contactEmail,
     recipientRole: "employer",
+    ...(target.organizationId ? { recipientOrgId: target.organizationId } : {}),
     recipientOrg: target.organizationName,
     recipientScopeLabel: "Employer Organization",
     outboxSummary: `Notified client on mandate ${target.referenceCode} status (${status}).`,
@@ -1085,6 +1283,7 @@ export function createInterview(input: {
     applicationId: application.id,
     candidateName: application.candidateName,
     jobTitle: application.jobTitle,
+    ...(application.organizationId ? { organizationId: application.organizationId } : {}),
     employerDisplay: application.employerDisplay,
     scheduledAt,
     mode,
@@ -1111,6 +1310,7 @@ export function createInterview(input: {
     relatedRef: record.referenceCode,
     recipientEmail: application.candidateEmail,
     recipientRole: "employer",
+    ...(record.organizationId ? { recipientOrgId: record.organizationId } : {}),
     recipientOrg: record.employerDisplay,
     recipientScopeLabel: "Candidate & Client",
     outboxSummary: `Dispatched interview schedule notice ${record.referenceCode}.`,
@@ -1147,6 +1347,7 @@ export function listAssignments(): StaffingAssignmentRecord[] {
 export function createAssignment(input: {
   workerName?: unknown;
   workerEmail?: unknown;
+  organizationId?: unknown;
   clientOrganization?: unknown;
   roleTitle?: unknown;
   worksiteCity?: unknown;
@@ -1157,8 +1358,16 @@ export function createAssignment(input: {
   const workerName = typeof input.workerName === "string" ? input.workerName.trim() : "";
   const workerEmailRaw =
     typeof input.workerEmail === "string" ? input.workerEmail.trim().toLowerCase() : "";
-  const clientOrganization =
+  const organizationId =
+    typeof input.organizationId === "string" && input.organizationId.trim()
+      ? input.organizationId.trim()
+      : undefined;
+  let clientOrganization =
     typeof input.clientOrganization === "string" ? input.clientOrganization.trim() : "";
+  if (!clientOrganization && organizationId) {
+    clientOrganization =
+      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ?? "";
+  }
   const roleTitle = typeof input.roleTitle === "string" ? input.roleTitle.trim() : "";
   const worksiteCity =
     typeof input.worksiteCity === "string" ? input.worksiteCity.trim() : "";
@@ -1202,6 +1411,7 @@ export function createAssignment(input: {
     referenceCode: nextReferenceCode("YCS-ASG"),
     workerName,
     ...(workerEmailRaw ? { workerEmail: workerEmailRaw } : {}),
+    ...(organizationId ? { organizationId } : {}),
     clientOrganization,
     roleTitle,
     worksiteCity,
@@ -1311,6 +1521,7 @@ export function createPayrollRun(input: {
     referenceCode: nextReferenceCode("YCS-PAY"),
     assignmentId: assignment.id,
     workerName: assignment.workerName,
+    ...(assignment.organizationId ? { organizationId: assignment.organizationId } : {}),
     clientOrganization: assignment.clientOrganization,
     periodLabel,
     payableDays,
@@ -1372,13 +1583,22 @@ export function listInvoices(): InvoiceRecord[] {
 }
 
 export function createInvoice(input: {
+  organizationId?: unknown;
   clientOrganization?: unknown;
   serviceDescription?: unknown;
   subtotalInr?: unknown;
   dueDate?: unknown;
 }): { ok: true; record: InvoiceRecord } | { ok: false; error: string } {
-  const clientOrganization =
+  const organizationId =
+    typeof input.organizationId === "string" && input.organizationId.trim()
+      ? input.organizationId.trim()
+      : undefined;
+  let clientOrganization =
     typeof input.clientOrganization === "string" ? input.clientOrganization.trim() : "";
+  if (!clientOrganization && organizationId) {
+    clientOrganization =
+      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ?? "";
+  }
   const serviceDescription =
     typeof input.serviceDescription === "string" ? input.serviceDescription.trim() : "";
   const subtotalInr = Number(input.subtotalInr);
@@ -1409,6 +1629,7 @@ export function createInvoice(input: {
   const record: InvoiceRecord = {
     id: nextEntityId("inv"),
     invoiceNumber: `YCS/2026-27/${seq}-${randomHexUpper(2)}`,
+    ...(organizationId ? { organizationId } : {}),
     clientOrganization,
     serviceDescription,
     subtotalInr: cleanSubtotal,
@@ -1435,6 +1656,7 @@ export function createInvoice(input: {
     message: `INR ${record.totalInr.toLocaleString("en-IN")} (incl. 18% GST) due on ${record.dueDate}.`,
     relatedRef: record.invoiceNumber,
     recipientRole: "employer",
+    ...(record.organizationId ? { recipientOrgId: record.organizationId } : {}),
     recipientOrg: record.clientOrganization,
     recipientScopeLabel: "Client Organization",
     outboxSummary: `Issued billing alert for GST invoice ${record.invoiceNumber}.`,
@@ -1470,6 +1692,7 @@ export function updateInvoice(
       message: `Invoice ${target.invoiceNumber} for ${target.clientOrganization} is marked ${target.status}.`,
       relatedRef: target.invoiceNumber,
       recipientRole: "employer",
+      ...(target.organizationId ? { recipientOrgId: target.organizationId } : {}),
       recipientOrg: target.clientOrganization,
       recipientScopeLabel: "Client Organization",
       outboxSummary: `Dispatched invoice ${updates.status.toLowerCase()} notice for ${target.invoiceNumber}.`,
@@ -2122,6 +2345,7 @@ export function recordAttendanceEntry(input: {
     assignmentId: assignment.id,
     workerName: assignment.workerName,
     ...(assignment.workerEmail ? { workerEmail: assignment.workerEmail } : {}),
+    ...(assignment.organizationId ? { organizationId: assignment.organizationId } : {}),
     clientOrganization: assignment.clientOrganization,
     periodLabel,
     workDate,
@@ -2224,6 +2448,7 @@ export function createLeaveRequest(input: {
     assignmentId: assignment.id,
     requesterEmail,
     workerName: assignment.workerName,
+    ...(assignment.organizationId ? { organizationId: assignment.organizationId } : {}),
     clientOrganization: assignment.clientOrganization,
     leaveType,
     startDate,
@@ -2292,6 +2517,7 @@ export function updateLeaveRequestStatus(
         assignmentId: target.assignmentId,
         workerName: target.workerName,
         workerEmail: target.requesterEmail,
+        ...(target.organizationId ? { organizationId: target.organizationId } : {}),
         clientOrganization: target.clientOrganization,
         periodLabel,
         workDate: target.startDate,
@@ -2377,10 +2603,9 @@ export function searchPortalRecords(
   const q = normalizedQuery.toLowerCase();
   const maxItems = Math.min(Math.max(1, Math.round(limit)), 25);
   const emailLower = scope.email.trim().toLowerCase();
-  const orgLower = scope.organizationName.trim().toLowerCase();
   const isStaffOrAdmin = scope.role === "staff" || scope.role === "admin";
-  const isActiveEmployer =
-    scope.role === "employer" && scope.accountStatus === "active" && orgLower.length > 0;
+  const activeEmployerOrgIds = getActiveEmployerOrganizationIds(scope);
+  const isActiveEmployer = activeEmployerOrgIds.size > 0;
   const isCandidate = scope.role === "candidate";
 
   const results: PortalSearchResult[] = [];
@@ -2392,7 +2617,7 @@ export function searchPortalRecords(
       const visible =
         isStaffOrAdmin ||
         job.status === "Published" ||
-        (isActiveEmployer && job.employerDisplay.toLowerCase() === orgLower);
+        (isActiveEmployer && Boolean(job.organizationId && activeEmployerOrgIds.has(job.organizationId)));
       if (!visible) continue;
       if (includesNormalized([job.title, job.employerDisplay, job.city, job.industry, job.slug], q)) {
         results.push({
@@ -2440,7 +2665,7 @@ export function searchPortalRecords(
     for (const app of allApps) {
       const visible =
         isStaffOrAdmin ||
-        (isActiveEmployer && app.employerDisplay.toLowerCase() === orgLower) ||
+        (isActiveEmployer && Boolean(app.organizationId && activeEmployerOrgIds.has(app.organizationId))) ||
         (isCandidate &&
           doesCandidateOwnApplication(app, { userId: scope.userId, email: emailLower }));
       if (!visible) continue;
@@ -2467,7 +2692,7 @@ export function searchPortalRecords(
     for (const item of getInterviewStore()) {
       const visible =
         isStaffOrAdmin ||
-        (isActiveEmployer && item.employerDisplay.toLowerCase() === orgLower) ||
+        (isActiveEmployer && Boolean(item.organizationId && activeEmployerOrgIds.has(item.organizationId))) ||
         (isCandidate && ownApplicationIds.has(item.applicationId));
       if (!visible) continue;
       if (
@@ -2493,9 +2718,12 @@ export function searchPortalRecords(
     for (const req of getRequirementStore()) {
       const visible =
         isStaffOrAdmin ||
+        (isActiveEmployer && Boolean(req.organizationId && activeEmployerOrgIds.has(req.organizationId))) ||
         (scope.role === "employer" &&
-          (req.contactEmail.toLowerCase() === emailLower ||
-            (orgLower.length > 0 && req.organizationName.toLowerCase() === orgLower)));
+          scope.accountStatus === "pending_review" &&
+          Boolean(scope.organizationId) &&
+          req.organizationId === scope.organizationId &&
+          req.contactEmail.toLowerCase() === emailLower);
       if (!visible) continue;
       if (
         includesNormalized(
@@ -2520,7 +2748,7 @@ export function searchPortalRecords(
     for (const asg of getAssignmentStore()) {
       const visible =
         isStaffOrAdmin ||
-        (isActiveEmployer && asg.clientOrganization.toLowerCase() === orgLower) ||
+        (isActiveEmployer && Boolean(asg.organizationId && activeEmployerOrgIds.has(asg.organizationId))) ||
         (isCandidate && asg.workerEmail?.toLowerCase() === emailLower);
       if (!visible) continue;
       if (
@@ -2546,7 +2774,7 @@ export function searchPortalRecords(
     for (const pay of getPayrollStore()) {
       const visible =
         isStaffOrAdmin ||
-        (isActiveEmployer && pay.clientOrganization.toLowerCase() === orgLower);
+        (isActiveEmployer && Boolean(pay.organizationId && activeEmployerOrgIds.has(pay.organizationId)));
       if (!visible) continue;
       if (
         includesNormalized(
@@ -2571,7 +2799,7 @@ export function searchPortalRecords(
     for (const inv of getInvoiceStore()) {
       const visible =
         isStaffOrAdmin ||
-        (isActiveEmployer && inv.clientOrganization.toLowerCase() === orgLower);
+        (isActiveEmployer && Boolean(inv.organizationId && activeEmployerOrgIds.has(inv.organizationId)));
       if (!visible) continue;
       if (
         includesNormalized(
@@ -2596,7 +2824,7 @@ export function searchPortalRecords(
     for (const att of getAttendanceStore()) {
       const visible =
         isStaffOrAdmin ||
-        (isActiveEmployer && att.clientOrganization.toLowerCase() === orgLower) ||
+        (isActiveEmployer && Boolean(att.organizationId && activeEmployerOrgIds.has(att.organizationId))) ||
         (isCandidate && att.workerEmail?.toLowerCase() === emailLower);
       if (!visible) continue;
       if (
@@ -2622,7 +2850,7 @@ export function searchPortalRecords(
     for (const lev of getLeaveStore()) {
       const visible =
         isStaffOrAdmin ||
-        (isActiveEmployer && lev.clientOrganization.toLowerCase() === orgLower) ||
+        (isActiveEmployer && Boolean(lev.organizationId && activeEmployerOrgIds.has(lev.organizationId))) ||
         (isCandidate && lev.requesterEmail.toLowerCase() === emailLower);
       if (!visible) continue;
       if (
@@ -2800,7 +3028,6 @@ function isNotificationVisibleToScope(
     return false;
   }
   const emailLower = scope.email.trim().toLowerCase();
-  const orgLower = scope.organizationName.trim().toLowerCase();
 
   if (item.recipientEmail && item.recipientEmail.toLowerCase() === emailLower) {
     return true;
@@ -2818,9 +3045,7 @@ function isNotificationVisibleToScope(
     return (
       scope.accountStatus === "active" &&
       item.recipientRole === "employer" &&
-      Boolean(orgLower) &&
-      Boolean(item.recipientOrg) &&
-      item.recipientOrg!.toLowerCase() === orgLower
+      hasEmployerOrganizationAccess(scope, item.recipientOrgId)
     );
   }
 
@@ -2960,16 +3185,16 @@ function isDocumentVisibleToScope(
   }
 
   if (scope.role === "employer" && scope.accountStatus === "active") {
-    const orgLower = scope.organizationName.trim().toLowerCase();
-    if (!orgLower) return false;
-    if (doc.organizationName && doc.organizationName.toLowerCase() === orgLower) {
+    const activeOrgIds = getActiveEmployerOrganizationIds(scope);
+    if (activeOrgIds.size === 0) return false;
+    if (doc.organizationId && activeOrgIds.has(doc.organizationId)) {
       return true;
     }
     if (doc.category === "candidate_cv") {
       const hasApplicant = getApplicationStore().some(
         (app) =>
           app.candidateEmail.toLowerCase() === doc.ownerEmail.toLowerCase() &&
-          app.employerDisplay.toLowerCase() === orgLower &&
+          Boolean(app.organizationId && activeOrgIds.has(app.organizationId)) &&
           app.stage !== "Withdrawn",
       );
       if (hasApplicant) return true;
@@ -3004,6 +3229,7 @@ export function createDocumentRecord(input: {
   sizeBytes: number;
   category: DocumentCategory;
   ownerEmail: string;
+  organizationId?: string;
   organizationName?: string;
   relatedRef?: string;
   sha256Checksum: string;
@@ -3011,6 +3237,7 @@ export function createDocumentRecord(input: {
   contentBase64?: string;
   actorRoleLabel: string;
 }): DocumentRecord {
+  const organizationId = input.organizationId?.trim() || undefined;
   const doc: DocumentRecord = {
     id: nextEntityId("doc"),
     referenceCode: nextReferenceCode("YCS-DOC"),
@@ -3021,6 +3248,7 @@ export function createDocumentRecord(input: {
     sizeBytes: input.sizeBytes,
     category: input.category,
     ownerEmail: input.ownerEmail.trim().toLowerCase(),
+    ...(organizationId ? { organizationId } : {}),
     organizationName: (input.organizationName ?? "").trim(),
     relatedRef: (input.relatedRef ?? "").trim() || "PORTAL-VAULT",
     sha256Checksum: input.sha256Checksum,
@@ -3134,9 +3362,9 @@ export function listScopedPaymentOrders(scope: SearchSessionScope): PaymentOrder
     return orders.map((item) => ({ ...item }));
   }
   if (scope.role === "employer" && scope.accountStatus === "active") {
-    const orgLower = scope.organizationName.trim().toLowerCase();
+    const activeOrgIds = getActiveEmployerOrganizationIds(scope);
     return orders
-      .filter((item) => item.clientOrganization.toLowerCase() === orgLower)
+      .filter((item) => Boolean(item.organizationId && activeOrgIds.has(item.organizationId)))
       .map((item) => ({ ...item }));
   }
   return [];
@@ -3153,6 +3381,7 @@ export function createPaymentOrderForInvoice(input: {
     id: nextEntityId("payord"),
     invoiceId: input.invoice.id,
     invoiceNumber: input.invoice.invoiceNumber,
+    ...(input.invoice.organizationId ? { organizationId: input.invoice.organizationId } : {}),
     clientOrganization: input.invoice.clientOrganization,
     razorpayOrderId: input.razorpayOrderId,
     amountPaise: input.amountPaise,
@@ -3274,6 +3503,7 @@ export function reconcileRazorpayWebhook(input: {
     message: `INR ${invoice.totalInr.toLocaleString("en-IN")} settled via Razorpay (${invoice.paymentReference}). Tax receipt ready in Billing.`,
     relatedRef: invoice.invoiceNumber,
     recipientRole: "employer",
+    ...(invoice.organizationId ? { recipientOrgId: invoice.organizationId } : {}),
     recipientOrg: invoice.clientOrganization,
     recipientScopeLabel: invoice.clientOrganization,
     outboxSummary: `Confirmed Razorpay INR settlement for ${invoice.invoiceNumber}.`,
@@ -3302,6 +3532,8 @@ export function reconcileRazorpayWebhook(input: {
 /* ==================== MULTI-INSTANCE HYDRATION & WRITE-THROUGH HELPERS ==================== */
 
 export interface WorkspaceSnapshot {
+  organizations?: OrganizationRecord[];
+  organizationMemberships?: OrganizationMembershipRecord[];
   jobs?: YcsJob[];
   enquiries?: EnquiryRecord[];
   applications?: JobApplicationRecord[];
@@ -3332,6 +3564,12 @@ export function captureWorkspaceSnapshot(
   const snapshot: WorkspaceSnapshot = {};
   for (const key of keys) {
     switch (key) {
+      case "organizations":
+        snapshot.organizations = getOrganizationStore().map((item) => ({ ...item }));
+        break;
+      case "organizationMemberships":
+        snapshot.organizationMemberships = getMembershipStore().map((item) => ({ ...item }));
+        break;
       case "jobs":
         snapshot.jobs = getJobStore().map((item) => ({
           ...item,
@@ -3410,6 +3648,10 @@ export function captureWorkspaceSnapshot(
 }
 
 export function hydrateWorkspaceSnapshot(snapshot: WorkspaceSnapshot): void {
+  if (snapshot.organizations) globalForYcsStore.__ycsOrganizations = snapshot.organizations;
+  if (snapshot.organizationMemberships) {
+    globalForYcsStore.__ycsOrganizationMemberships = snapshot.organizationMemberships;
+  }
   if (snapshot.jobs) globalForYcsStore.__ycsJobs = snapshot.jobs;
   if (snapshot.enquiries) globalForYcsStore.__ycsEnquiries = snapshot.enquiries;
   if (snapshot.applications) globalForYcsStore.__ycsApplications = snapshot.applications;

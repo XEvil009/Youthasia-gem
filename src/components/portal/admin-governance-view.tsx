@@ -8,6 +8,7 @@ import type {
 import type {
   InvoiceRecord,
   InvoiceStatus,
+  OrganizationRecord,
   SupportTicketStatus,
 } from "@/modules/platform/types";
 import { useAuth } from "../auth-provider";
@@ -50,6 +51,7 @@ export function AdminGovernanceView() {
   const { user, authFetch } = useAuth();
   const {
     jobs,
+    organizations,
     applications,
     assignments,
     payrollRuns,
@@ -64,6 +66,7 @@ export function AdminGovernanceView() {
   } = useWorkspaceStore();
 
   const [selectedInvoice, setSelectedInvoice] = useState<InvoiceRecord | null>(null);
+  const [invOrgId, setInvOrgId] = useState("");
   const [invClient, setInvClient] = useState("Bengal Precision Components");
   const [invDesc, setInvDesc] = useState(
     "Recruitment Mandate Milestone & Verification Fee",
@@ -77,8 +80,10 @@ export function AdminGovernanceView() {
   // Access Governance: staff invitations & account lifecycle
   const [accounts, setAccounts] = useState<PublicAuthUser[]>([]);
   const [invites, setInvites] = useState<StaffInviteSummary[]>([]);
+  const [governanceOrgs, setGovernanceOrgs] = useState<OrganizationRecord[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [latestInvitePath, setLatestInvitePath] = useState<string | null>(null);
+  const orgDirectory = governanceOrgs.length > 0 ? governanceOrgs : organizations;
 
   useEffect(() => {
     if (!user || user.role !== "admin") return;
@@ -90,10 +95,12 @@ export function AdminGovernanceView() {
         const data = (await res.json()) as {
           accounts?: PublicAuthUser[];
           invites?: StaffInviteSummary[];
+          organizations?: OrganizationRecord[];
         };
         if (!active) return;
         if (Array.isArray(data.accounts)) setAccounts(data.accounts);
         if (Array.isArray(data.invites)) setInvites(data.invites);
+        if (Array.isArray(data.organizations)) setGovernanceOrgs(data.organizations);
       } catch {
         // Ignore network hiccup
       }
@@ -132,12 +139,17 @@ export function AdminGovernanceView() {
   const handleUpdateAccountStatus = async (
     userId: string,
     accountStatus: AccountVerificationState,
+    organizationId?: string,
   ) => {
     setErrorMsg(null);
     const res = await authFetch("/api/auth/invitations", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userId, accountStatus }),
+      body: JSON.stringify({
+        userId,
+        accountStatus,
+        ...(organizationId ? { organizationId } : {}),
+      }),
     });
     const data = (await res.json()) as {
       account?: PublicAuthUser;
@@ -159,6 +171,7 @@ export function AdminGovernanceView() {
     e.preventDefault();
     setErrorMsg(null);
     const res = await createClientInvoice({
+      ...(invOrgId ? { organizationId: invOrgId } : {}),
       clientOrganization: invClient,
       serviceDescription: invDesc,
       subtotalInr: Number(invSubtotal),
@@ -348,6 +361,11 @@ export function AdminGovernanceView() {
                           {acc.email}
                           {acc.organizationName ? ` · ${acc.organizationName}` : ""}
                         </span>
+                        {acc.organizationId && acc.role === "employer" && (
+                          <span className="mt-0.5 block font-mono-tabular text-[11px] text-[var(--ycs-color-muted)]">
+                            Org ID: {acc.organizationId}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 capitalize font-medium text-[var(--ycs-color-primary)]">
                         {acc.role}
@@ -360,6 +378,7 @@ export function AdminGovernanceView() {
                             void handleUpdateAccountStatus(
                               acc.id,
                               e.target.value as AccountVerificationState,
+                              acc.role === "employer" ? acc.organizationId : undefined,
                             )
                           }
                           className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold text-[var(--ycs-color-primary)]"
@@ -399,6 +418,33 @@ export function AdminGovernanceView() {
             Automatically computes 18% GST and issues a numbered INR invoice.
           </p>
           <form onSubmit={handleIssueInvoice} className="mt-4 space-y-3 text-xs">
+            {orgDirectory.length > 0 && (
+              <div>
+                <label htmlFor="inv-org" className="block font-semibold text-[var(--ycs-color-primary)]">
+                  Client organization tenant (ID)
+                </label>
+                <select
+                  id="inv-org"
+                  value={invOrgId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setInvOrgId(nextId);
+                    const matched = orgDirectory.find((org) => org.id === nextId);
+                    if (matched) {
+                      setInvClient(matched.displayName);
+                    }
+                  }}
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                >
+                  <option value="">Manual client name</option>
+                  {orgDirectory.map((org) => (
+                    <option key={org.id} value={org.id}>
+                      {org.displayName} ({org.id}) · {org.status}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <label htmlFor="inv-client" className="block font-semibold text-[var(--ycs-color-primary)]">
                 Client organization
@@ -477,6 +523,7 @@ export function AdminGovernanceView() {
                       </span>
                       <span className="text-[var(--ycs-color-muted)]">
                         Due {inv.dueDate}
+                        {inv.organizationId ? ` · ${inv.organizationId}` : ""}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
@@ -572,6 +619,7 @@ export function AdminGovernanceView() {
                   </td>
                   <td className="px-4 py-2.5 text-[var(--ycs-color-muted)]">
                     {ord.clientOrganization}
+                    {ord.organizationId ? ` (${ord.organizationId})` : ""}
                   </td>
                   <td className="px-4 py-2.5 text-right font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
                     {formatInr(ord.amountPaise / 100)}

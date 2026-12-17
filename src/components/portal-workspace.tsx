@@ -116,6 +116,11 @@ function PortalWorkspaceInner() {
             {user.organizationName && (
               <p className="mt-1 text-xs font-medium text-[var(--ycs-color-text)]">
                 {user.organizationName}
+                {user.role === "employer" && user.organizationId ? (
+                  <span className="block font-mono-tabular text-[11px] text-[var(--ycs-color-muted)]">
+                    Tenant ID: {user.organizationId}
+                  </span>
+                ) : null}
               </p>
             )}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ycs-color-border)] pt-3 text-xs">

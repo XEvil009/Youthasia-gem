@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  type SessionPayload,
+} from "@/lib/auth/session-auth";
 import {
   databaseErrorResponse,
   hydrateDomainsFromPostgres,
@@ -14,6 +18,7 @@ import {
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
+  hasEmployerOrganizationAccess,
   listAssignments,
   listAttendanceRecords,
   listAttendanceSummaries,
@@ -28,7 +33,21 @@ import {
 import type {
   AttendanceRecordStatus,
   LeaveRequestStatus,
+  SearchSessionScope,
 } from "@/modules/platform/types";
+
+function toSessionScope(session: SessionPayload): SearchSessionScope {
+  return {
+    userId: session.sub,
+    email: session.email,
+    role: session.role,
+    accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
+    organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
+  };
+}
 
 const ALLOWED_ATTENDANCE_STATUSES: readonly AttendanceRecordStatus[] = [
   "Present",
@@ -56,9 +75,11 @@ export async function GET(request: NextRequest) {
 
   try {
     await hydrateDomainsFromPostgres(
-      isStaffOrAdmin || isEmployer
+      isStaffOrAdmin
         ? ["assignments", "attendance", "leave"]
-        : ["assignments", "attendance", "leave", "payroll"],
+        : isEmployer
+          ? ["assignments", "attendance", "leave", "organizations"]
+          : ["assignments", "attendance", "leave", "payroll"],
     );
   } catch (error) {
     return databaseErrorResponse(error);
@@ -81,23 +102,16 @@ export async function GET(request: NextRequest) {
   }
 
   if (isEmployer) {
-    if (session.accountStatus !== "active" || !session.organizationName) {
-      return NextResponse.json({
-        attendanceRecords: [],
-        leaveRequests: [],
-        summaries: [],
-      });
-    }
-    const org = session.organizationName.toLowerCase();
-    const orgAssignments = listAssignments().filter(
-      (asg) => asg.clientOrganization.toLowerCase() === org,
+    const scope = toSessionScope(session);
+    const orgAssignments = listAssignments().filter((asg) =>
+      hasEmployerOrganizationAccess(scope, asg.organizationId),
     );
     return NextResponse.json({
-      attendanceRecords: listAttendanceRecords().filter(
-        (rec) => rec.clientOrganization.toLowerCase() === org,
+      attendanceRecords: listAttendanceRecords().filter((rec) =>
+        hasEmployerOrganizationAccess(scope, rec.organizationId),
       ),
-      leaveRequests: listLeaveRequests().filter(
-        (lev) => lev.clientOrganization.toLowerCase() === org,
+      leaveRequests: listLeaveRequests().filter((lev) =>
+        hasEmployerOrganizationAccess(scope, lev.organizationId),
       ),
       summaries: orgAssignments.map((asg) =>
         summarizeAssignmentAttendance(asg.id, periodLabel, payableDays),

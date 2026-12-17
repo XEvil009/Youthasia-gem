@@ -15,6 +15,8 @@ import {
   INITIAL_INVOICES,
   INITIAL_LEAVE_REQUESTS,
   INITIAL_NOTIFICATIONS,
+  INITIAL_ORGANIZATION_MEMBERSHIPS,
+  INITIAL_ORGANIZATIONS,
   INITIAL_OUTBOX_EVENTS,
   INITIAL_PARTNERS,
   INITIAL_PAYMENT_ORDERS,
@@ -41,6 +43,10 @@ import type {
   JobApplicationRecord,
   LeaveRequestRecord,
   NotificationPreferenceRecord,
+  OrganizationMembershipRecord,
+  OrganizationMembershipState,
+  OrganizationRecord,
+  OrganizationStatus,
   OutboxEventRecord,
   PartnerReferralRecord,
   PaymentOrderRecord,
@@ -52,6 +58,8 @@ import type {
 } from "@/modules/platform/types";
 
 export type RepoDomain =
+  | "organizations"
+  | "memberships"
   | "jobs"
   | "enquiries"
   | "applications"
@@ -122,6 +130,7 @@ export interface PersistedAuthAccount {
   id: string;
   email: string;
   fullName: string;
+  organizationId: string;
   organizationName: string;
   role: "candidate" | "employer" | "staff" | "admin";
   accountStatus: "active" | "pending_verification" | "pending_review" | "suspended";
@@ -145,6 +154,8 @@ export interface PersistedStaffInvite {
 }
 
 export interface MutationSyncBundle {
+  organization?: OrganizationRecord | null;
+  membership?: OrganizationMembershipRecord | null;
   job?: YcsJob | null;
   enquiry?: EnquiryRecord | null;
   application?: JobApplicationRecord | null;
@@ -378,6 +389,7 @@ interface DbAuthRow extends QueryResultRow {
   id: string;
   email: string;
   full_name: string;
+  organization_id: string | null;
   organization_name: string;
   role: PersistedAuthAccount["role"];
   account_status: PersistedAuthAccount["accountStatus"];
@@ -394,6 +406,7 @@ function mapAuthRow(row: DbAuthRow): PersistedAuthAccount {
     id: row.id,
     email: row.email.toLowerCase(),
     fullName: row.full_name,
+    organizationId: row.organization_id ?? "",
     organizationName: row.organization_name ?? "",
     role: row.role,
     accountStatus: row.account_status,
@@ -412,7 +425,7 @@ export async function dbGetAuthAccountByEmail(
   email: string,
 ): Promise<PersistedAuthAccount | null | undefined> {
   const res = await executeParameterizedSql<DbAuthRow>(
-    `SELECT id, email, full_name, organization_name, role, account_status,
+    `SELECT id, email, full_name, organization_id, organization_name, role, account_status,
             email_verified, password_hash, verification_code_hash,
             verification_expires_at, verification_attempts, created_at
      FROM private.ycs_auth_accounts
@@ -428,7 +441,7 @@ export async function dbGetAuthAccountById(
   id: string,
 ): Promise<PersistedAuthAccount | null | undefined> {
   const res = await executeParameterizedSql<DbAuthRow>(
-    `SELECT id, email, full_name, organization_name, role, account_status,
+    `SELECT id, email, full_name, organization_id, organization_name, role, account_status,
             email_verified, password_hash, verification_code_hash,
             verification_expires_at, verification_attempts, created_at
      FROM private.ycs_auth_accounts
@@ -463,7 +476,7 @@ export async function dbHasAdminAccount(): Promise<boolean | undefined> {
 
 export async function dbListAuthAccounts(): Promise<PersistedAuthAccount[] | undefined> {
   const res = await executeParameterizedSql<DbAuthRow>(
-    `SELECT id, email, full_name, organization_name, role, account_status,
+    `SELECT id, email, full_name, organization_id, organization_name, role, account_status,
             email_verified, password_hash, verification_code_hash,
             verification_expires_at, verification_attempts, created_at
      FROM private.ycs_auth_accounts
@@ -478,16 +491,17 @@ export async function dbCreateAuthAccount(
 ): Promise<{ ok: true; conflict: false } | { ok: false; conflict: boolean; skipped: boolean }> {
   const res = await executeParameterizedSql<{ id: string }>(
     `INSERT INTO private.ycs_auth_accounts (
-       id, email, full_name, organization_name, role, account_status,
+       id, email, full_name, organization_id, organization_name, role, account_status,
        email_verified, password_hash, verification_code_hash,
        verification_expires_at, verification_attempts, created_at, updated_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
      ON CONFLICT (email) DO NOTHING
      RETURNING id`,
     [
       account.id,
       account.email.trim().toLowerCase(),
       account.fullName,
+      account.organizationId ?? "",
       account.organizationName,
       account.role,
       account.accountStatus,
@@ -551,7 +565,7 @@ export async function dbMarkAuthEmailVerified(
          verification_attempts = 0,
          updated_at = now()
      WHERE id = $1
-     RETURNING id, email, full_name, organization_name, role, account_status,
+     RETURNING id, email, full_name, organization_id, organization_name, role, account_status,
                email_verified, password_hash, verification_code_hash,
                verification_expires_at, verification_attempts, created_at`,
     [userId, nextAccountStatus],
@@ -569,13 +583,252 @@ export async function dbUpdateAuthAccountStatus(
      SET account_status = $2,
          updated_at = now()
      WHERE id = $1
-     RETURNING id, email, full_name, organization_name, role, account_status,
+     RETURNING id, email, full_name, organization_id, organization_name, role, account_status,
                email_verified, password_hash, verification_code_hash,
                verification_expires_at, verification_attempts, created_at`,
     [userId, accountStatus],
   );
   if (!res.ok) return res.skipped ? undefined : null;
   return res.rows[0] ? mapAuthRow(res.rows[0]) : null;
+}
+
+export async function dbUpdateAuthAccountOrganization(
+  userId: string,
+  organizationId: string,
+  organizationName: string,
+): Promise<PersistedAuthAccount | null | undefined> {
+  const res = await executeParameterizedSql<DbAuthRow>(
+    `UPDATE private.ycs_auth_accounts
+     SET organization_id = $2,
+         organization_name = $3,
+         updated_at = now()
+     WHERE id = $1
+     RETURNING id, email, full_name, organization_id, organization_name, role, account_status,
+               email_verified, password_hash, verification_code_hash,
+               verification_expires_at, verification_attempts, created_at`,
+    [userId, organizationId, organizationName],
+  );
+  if (!res.ok) return res.skipped ? undefined : null;
+  return res.rows[0] ? mapAuthRow(res.rows[0]) : null;
+}
+
+/* ---------- Persistent Organizations & Verified Memberships ---------- */
+
+interface DbOrgRow extends QueryResultRow {
+  id: string;
+  display_name: string;
+  legal_name: string;
+  status: OrganizationStatus;
+  verification_status: OrganizationRecord["verificationStatus"];
+  created_by_user_id: string | null;
+  created_at: Date | string;
+}
+
+interface DbMembershipRow extends QueryResultRow {
+  id: string;
+  organization_id: string;
+  user_id: string;
+  member_role: OrganizationMembershipRecord["memberRole"];
+  status: OrganizationMembershipState;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function mapOrganizationRow(r: DbOrgRow): OrganizationRecord {
+  return {
+    id: String(r.id),
+    displayName: String(r.display_name),
+    legalName: String(r.legal_name),
+    status: r.status,
+    verificationStatus: r.verification_status,
+    ...(r.created_by_user_id ? { createdByUserId: String(r.created_by_user_id) } : {}),
+    createdAt: toIsoTimestamp(r.created_at),
+  };
+}
+
+function mapMembershipRow(r: DbMembershipRow): OrganizationMembershipRecord {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    memberRole: r.member_role,
+    status: r.status,
+    createdAt: toIsoTimestamp(r.created_at),
+    updatedAt: toIsoTimestamp(r.updated_at),
+  };
+}
+
+async function upsertOrganizationWithClient(
+  client: Client,
+  org: OrganizationRecord,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO private.ycs_organizations (
+       id, display_name, legal_name, status, verification_status,
+       created_by_user_id, created_at, updated_at
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$7)
+     ON CONFLICT (id) DO UPDATE SET
+       display_name = EXCLUDED.display_name,
+       status = EXCLUDED.status,
+       verification_status = EXCLUDED.verification_status,
+       updated_at = now()`,
+    [
+      org.id,
+      org.displayName,
+      org.legalName,
+      org.status,
+      org.verificationStatus,
+      org.createdByUserId ?? null,
+      org.createdAt,
+    ],
+  );
+}
+
+async function upsertMembershipWithClient(
+  client: Client,
+  mem: OrganizationMembershipRecord,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO private.ycs_organization_memberships (
+       id, organization_id, user_id, member_role, status, created_at, updated_at
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+     ON CONFLICT (organization_id, user_id) DO UPDATE SET
+       member_role = EXCLUDED.member_role,
+       status = EXCLUDED.status,
+       updated_at = now()`,
+    [
+      mem.id,
+      mem.organizationId,
+      mem.userId,
+      mem.memberRole,
+      mem.status,
+      mem.createdAt,
+      mem.updatedAt,
+    ],
+  );
+}
+
+export async function dbCreateOrganizationWithMembership(input: {
+  organization: OrganizationRecord;
+  membership: OrganizationMembershipRecord;
+}): Promise<boolean> {
+  const tx = await withPostgresTransaction("create_org_and_membership", async (client) => {
+    await upsertOrganizationWithClient(client, input.organization);
+    await upsertMembershipWithClient(client, input.membership);
+  });
+  return tx.ok;
+}
+
+export async function dbListOrganizations(): Promise<OrganizationRecord[] | undefined> {
+  const res = await executeParameterizedSql<DbOrgRow>(
+    `SELECT id, display_name, legal_name, status, verification_status, created_by_user_id, created_at
+     FROM private.ycs_organizations
+     ORDER BY created_at DESC`,
+  );
+  if (!res.ok) return undefined;
+  return res.rows.map(mapOrganizationRow);
+}
+
+export async function dbGetOrganizationById(
+  organizationId: string,
+): Promise<OrganizationRecord | null | undefined> {
+  const res = await executeParameterizedSql<DbOrgRow>(
+    `SELECT id, display_name, legal_name, status, verification_status, created_by_user_id, created_at
+     FROM private.ycs_organizations
+     WHERE id = $1
+     LIMIT 1`,
+    [organizationId],
+  );
+  if (!res.ok) return res.skipped ? undefined : null;
+  return res.rows[0] ? mapOrganizationRow(res.rows[0]) : null;
+}
+
+export async function dbListMembershipsForUser(
+  userId: string,
+): Promise<OrganizationMembershipRecord[] | undefined> {
+  const res = await executeParameterizedSql<DbMembershipRow>(
+    `SELECT m.id, m.organization_id, m.user_id, m.member_role,
+            CASE
+              WHEN o.status = 'active' THEN m.status
+              WHEN o.status = 'suspended' THEN 'suspended'
+              ELSE m.status
+            END AS status,
+            m.created_at, m.updated_at
+     FROM private.ycs_organization_memberships m
+     JOIN private.ycs_organizations o ON o.id = m.organization_id
+     WHERE m.user_id = $1
+     ORDER BY m.created_at DESC`,
+    [userId],
+  );
+  if (!res.ok) return undefined;
+  return res.rows.map(mapMembershipRow);
+}
+
+export async function dbUpdateOrganizationAndMembershipStatus(input: {
+  organizationId: string;
+  userId: string;
+  organizationStatus: OrganizationStatus;
+  verificationStatus: OrganizationRecord["verificationStatus"];
+  membershipStatus: OrganizationMembershipState;
+}): Promise<boolean> {
+  const tx = await withPostgresTransaction("update_org_membership_status", async (client) => {
+    await client.query(
+      `UPDATE private.ycs_organizations
+       SET status = $2,
+           verification_status = $3,
+           updated_at = now()
+       WHERE id = $1`,
+      [input.organizationId, input.organizationStatus, input.verificationStatus],
+    );
+    await client.query(
+      `UPDATE private.ycs_organization_memberships
+       SET status = $3,
+           updated_at = now()
+       WHERE organization_id = $1 AND user_id = $2`,
+      [input.organizationId, input.userId, input.membershipStatus],
+    );
+  });
+  return tx.ok;
+}
+
+export async function dbSetUserOrganizationMembership(
+  membership: OrganizationMembershipRecord,
+): Promise<boolean> {
+  const res = await withPostgresTransaction("set_user_org_membership", async (client) => {
+    await upsertMembershipWithClient(client, membership);
+  });
+  return res.ok;
+}
+
+export async function dbFindActiveOrganizationContactEmail(
+  organizationId: string,
+): Promise<string | null | undefined> {
+  if (!organizationId.trim()) return null;
+  const res = await executeParameterizedSql<{ email: string }>(
+    `SELECT a.email
+     FROM private.ycs_organization_memberships m
+     JOIN private.ycs_auth_accounts a ON a.id = m.user_id
+     WHERE m.organization_id = $1
+       AND m.status = 'active'
+       AND a.account_status = 'active'
+     ORDER BY m.created_at ASC
+     LIMIT 1`,
+    [organizationId.trim()],
+  );
+  if (!res.ok) return res.skipped ? undefined : null;
+  if (res.rows[0]?.email) {
+    return res.rows[0].email.toLowerCase();
+  }
+  const reqRes = await executeParameterizedSql<{ contact_email: string }>(
+    `SELECT contact_email
+     FROM private.ycs_employer_requirements
+     WHERE organization_id = $1
+     ORDER BY submitted_at DESC
+     LIMIT 1`,
+    [organizationId.trim()],
+  );
+  if (!reqRes.ok) return reqRes.skipped ? undefined : null;
+  return reqRes.rows[0]?.contact_email?.toLowerCase() ?? null;
 }
 
 /* ---------- Persistent Staff Invitations ---------- */
@@ -772,19 +1025,21 @@ export async function dbClearRateLimit(scopeKey: string): Promise<void> {
 async function upsertJobWithClient(client: Client, job: YcsJob): Promise<void> {
   await client.query(
     `INSERT INTO private.ycs_jobs (
-       id, slug, title, employer_display, industry, city, state,
+       id, slug, title, organization_id, employer_display, industry, city, state,
        work_mode, employment_type, experience_level, experience_range,
        salary_min_inr, salary_max_inr, compensation_period, salary_disclosed,
        published_at, closing_date, status, summary, responsibilities,
        qualifications, required_documents, featured
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21::jsonb,$22::jsonb,$23)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22::jsonb,$23::jsonb,$24)
      ON CONFLICT (id) DO UPDATE SET
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_jobs.organization_id),
        status = EXCLUDED.status,
        updated_at = now()`,
     [
       job.id,
       job.slug,
       job.title,
+      job.organizationId ?? null,
       job.employerDisplay,
       job.industry,
       job.city,
@@ -815,13 +1070,14 @@ async function upsertApplicationWithClient(
 ): Promise<void> {
   await client.query(
     `INSERT INTO private.ycs_applications (
-       id, reference_code, job_id, job_slug, job_title, employer_display,
+       id, reference_code, job_id, job_slug, job_title, organization_id, employer_display,
        candidate_name, candidate_email, candidate_user_id, candidate_phone,
        current_location, experience_years, notice_period, cv_summary,
        consent_accepted, stage, submitted_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
      ON CONFLICT (id) DO UPDATE SET
        stage = EXCLUDED.stage,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_applications.organization_id),
        candidate_user_id = COALESCE(EXCLUDED.candidate_user_id, private.ycs_applications.candidate_user_id)`,
     [
       app.id,
@@ -829,6 +1085,7 @@ async function upsertApplicationWithClient(
       app.jobId,
       app.jobSlug,
       app.jobTitle,
+      app.organizationId ?? null,
       app.employerDisplay,
       app.candidateName,
       app.candidateEmail,
@@ -852,18 +1109,20 @@ async function upsertInterviewWithClient(
   await client.query(
     `INSERT INTO private.ycs_interviews (
        id, reference_code, application_id, candidate_name, job_title,
-       employer_display, scheduled_at, mode, location_or_link,
+       organization_id, employer_display, scheduled_at, mode, location_or_link,
        interviewer, status, outcome_notes
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
      ON CONFLICT (id) DO UPDATE SET
        status = EXCLUDED.status,
-       outcome_notes = EXCLUDED.outcome_notes`,
+       outcome_notes = EXCLUDED.outcome_notes,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_interviews.organization_id)`,
     [
       item.id,
       item.referenceCode,
       item.applicationId,
       item.candidateName,
       item.jobTitle,
+      item.organizationId ?? null,
       item.employerDisplay,
       item.scheduledAt,
       item.mode,
@@ -881,15 +1140,17 @@ async function upsertRequirementWithClient(
 ): Promise<void> {
   await client.query(
     `INSERT INTO private.ycs_employer_requirements (
-       id, reference_code, organization_name, contact_name, contact_email,
+       id, reference_code, organization_id, organization_name, contact_name, contact_email,
        contact_phone, role_title, service_model, work_mode, headcount,
        location_city, budget_summary, notes, consent_accepted, status, submitted_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
      ON CONFLICT (id) DO UPDATE SET
-       status = EXCLUDED.status`,
+       status = EXCLUDED.status,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_employer_requirements.organization_id)`,
     [
       req.id,
       req.referenceCode,
+      req.organizationId ?? null,
       req.organizationName,
       req.contactName,
       req.contactEmail,
@@ -940,17 +1201,19 @@ async function upsertAssignmentWithClient(
 ): Promise<void> {
   await client.query(
     `INSERT INTO private.ycs_staffing_assignments (
-       id, reference_code, worker_name, worker_email, client_organization,
+       id, reference_code, worker_name, worker_email, organization_id, client_organization,
        role_title, worksite_city, employer_of_record_note, start_date,
        monthly_gross_inr, status
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
      ON CONFLICT (id) DO UPDATE SET
-       status = EXCLUDED.status`,
+       status = EXCLUDED.status,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_staffing_assignments.organization_id)`,
     [
       asg.id,
       asg.referenceCode,
       asg.workerName,
       asg.workerEmail ?? null,
+      asg.organizationId ?? null,
       asg.clientOrganization,
       asg.roleTitle,
       asg.worksiteCity,
@@ -969,19 +1232,21 @@ async function upsertAttendanceWithClient(
   await client.query(
     `INSERT INTO private.ycs_attendance_records (
        id, reference_code, assignment_id, worker_name, worker_email,
-       client_organization, period_label, work_date, status, source,
+       organization_id, client_organization, period_label, work_date, status, source,
        note, reviewed_by, updated_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
      ON CONFLICT (id) DO UPDATE SET
        status = EXCLUDED.status,
        reviewed_by = EXCLUDED.reviewed_by,
-       updated_at = EXCLUDED.updated_at`,
+       updated_at = EXCLUDED.updated_at,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_attendance_records.organization_id)`,
     [
       att.id,
       att.referenceCode,
       att.assignmentId,
       att.workerName,
       att.workerEmail ?? null,
+      att.organizationId ?? null,
       att.clientOrganization,
       att.periodLabel,
       att.workDate,
@@ -1001,19 +1266,21 @@ async function upsertLeaveWithClient(
   await client.query(
     `INSERT INTO private.ycs_leave_requests (
        id, reference_code, assignment_id, requester_email, worker_name,
-       client_organization, leave_type, start_date, end_date,
+       organization_id, client_organization, leave_type, start_date, end_date,
        days_requested, reason_summary, status, reviewed_by, reviewed_at, created_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
      ON CONFLICT (id) DO UPDATE SET
        status = EXCLUDED.status,
        reviewed_by = EXCLUDED.reviewed_by,
-       reviewed_at = EXCLUDED.reviewed_at`,
+       reviewed_at = EXCLUDED.reviewed_at,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_leave_requests.organization_id)`,
     [
       lev.id,
       lev.referenceCode,
       lev.assignmentId,
       lev.requesterEmail,
       lev.workerName,
+      lev.organizationId ?? null,
       lev.clientOrganization,
       lev.leaveType,
       lev.startDate,
@@ -1034,17 +1301,19 @@ async function upsertPayrollWithClient(
 ): Promise<void> {
   await client.query(
     `INSERT INTO private.ycs_payroll_runs (
-       id, reference_code, assignment_id, worker_name, client_organization,
+       id, reference_code, assignment_id, worker_name, organization_id, client_organization,
        period_label, payable_days, present_days, gross_inr,
        deductions_inr, net_payable_inr, status, attendance_source_note
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
      ON CONFLICT (id) DO UPDATE SET
-       status = EXCLUDED.status`,
+       status = EXCLUDED.status,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_payroll_runs.organization_id)`,
     [
       pay.id,
       pay.referenceCode,
       pay.assignmentId,
       pay.workerName,
+      pay.organizationId ?? null,
       pay.clientOrganization,
       pay.periodLabel,
       pay.payableDays,
@@ -1064,16 +1333,18 @@ async function upsertInvoiceWithClient(
 ): Promise<void> {
   await client.query(
     `INSERT INTO private.ycs_invoices (
-       id, invoice_number, client_organization, service_description,
+       id, invoice_number, organization_id, client_organization, service_description,
        subtotal_inr, gst_inr, total_inr, currency, due_date,
        payment_reference, status, issued_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,'INR',$8,$9,$10,$11)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'INR',$9,$10,$11,$12)
      ON CONFLICT (id) DO UPDATE SET
        status = EXCLUDED.status,
-       payment_reference = EXCLUDED.payment_reference`,
+       payment_reference = EXCLUDED.payment_reference,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_invoices.organization_id)`,
     [
       inv.id,
       inv.invoiceNumber,
+      inv.organizationId ?? null,
       inv.clientOrganization,
       inv.serviceDescription,
       inv.subtotalInr,
@@ -1093,21 +1364,23 @@ async function upsertPaymentOrderWithClient(
 ): Promise<void> {
   await client.query(
     `INSERT INTO private.ycs_payment_events (
-       id, invoice_id, invoice_number, client_organization,
+       id, invoice_id, invoice_number, organization_id, client_organization,
        razorpay_order_id, razorpay_payment_id, webhook_event_id,
        amount_paise, currency, signature_verified, status,
        created_at, settled_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'INR',$9,$10,$11,$12)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'INR',$10,$11,$12,$13)
      ON CONFLICT (id) DO UPDATE SET
        razorpay_payment_id = EXCLUDED.razorpay_payment_id,
        webhook_event_id = EXCLUDED.webhook_event_id,
        signature_verified = EXCLUDED.signature_verified,
        status = EXCLUDED.status,
-       settled_at = EXCLUDED.settled_at`,
+       settled_at = EXCLUDED.settled_at,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_payment_events.organization_id)`,
     [
       payment.id,
       payment.invoiceId,
       payment.invoiceNumber,
+      payment.organizationId ?? null,
       payment.clientOrganization,
       payment.razorpayOrderId,
       payment.razorpayPaymentId ?? null,
@@ -1240,9 +1513,9 @@ async function upsertDocumentWithClient(
   await client.query(
     `INSERT INTO private.ycs_documents (
        id, reference_code, bucket, object_key, file_name, mime_type,
-       size_bytes, category, owner_email, organization_name, related_ref,
+       size_bytes, category, owner_email, organization_id, organization_name, related_ref,
        sha256_checksum, uploaded_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
      ON CONFLICT (id) DO NOTHING`,
     [
       doc.id,
@@ -1254,6 +1527,7 @@ async function upsertDocumentWithClient(
       doc.sizeBytes,
       doc.category,
       doc.ownerEmail,
+      doc.organizationId ?? null,
       doc.organizationName,
       doc.relatedRef,
       doc.sha256Checksum,
@@ -1268,18 +1542,20 @@ async function upsertNotificationWithClient(
 ): Promise<void> {
   await client.query(
     `INSERT INTO private.ycs_notifications (
-       id, reference_code, recipient_email, recipient_role, recipient_org,
+       id, reference_code, recipient_email, recipient_role, recipient_org_id, recipient_org,
        category, priority, title, message, target_href, related_ref,
        is_read, created_at, read_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
      ON CONFLICT (id) DO UPDATE SET
        is_read = EXCLUDED.is_read,
-       read_at = EXCLUDED.read_at`,
+       read_at = EXCLUDED.read_at,
+       recipient_org_id = COALESCE(EXCLUDED.recipient_org_id, private.ycs_notifications.recipient_org_id)`,
     [
       ntf.id,
       ntf.referenceCode,
       ntf.recipientEmail ?? null,
       ntf.recipientRole ?? null,
+      ntf.recipientOrgId ?? null,
       ntf.recipientOrg ?? null,
       ntf.category,
       ntf.priority,
@@ -1376,6 +1652,12 @@ export async function syncMutationBundleToPostgres(
   bundle: MutationSyncBundle,
 ): Promise<void> {
   await withPostgresTransaction("sync_mutation_bundle", async (client) => {
+    if (bundle.organization) {
+      await upsertOrganizationWithClient(client, bundle.organization);
+    }
+    if (bundle.membership) {
+      await upsertMembershipWithClient(client, bundle.membership);
+    }
     if (bundle.job) await upsertJobWithClient(client, bundle.job);
     if (bundle.enquiry) await upsertEnquiryWithClient(client, bundle.enquiry);
     if (bundle.requirement) {
@@ -1599,6 +1881,7 @@ function mapPaymentOrderRow(r: QueryResultRow): PaymentOrderRecord {
     id: String(r.id),
     invoiceId: String(r.invoice_id),
     invoiceNumber: String(r.invoice_number),
+    ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
     clientOrganization: String(r.client_organization),
     razorpayOrderId: String(r.razorpay_order_id),
     ...(r.razorpay_payment_id ? { razorpayPaymentId: String(r.razorpay_payment_id) } : {}),
@@ -1618,6 +1901,7 @@ function mapInvoiceRow(r: QueryResultRow): InvoiceRecord {
   return {
     id: String(r.id),
     invoiceNumber: String(r.invoice_number),
+    ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
     clientOrganization: String(r.client_organization),
     serviceDescription: String(r.service_description),
     subtotalInr: Number(r.subtotal_inr),
@@ -1641,7 +1925,7 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
     "reconcile_razorpay_webhook",
     async (client): Promise<RazorpayWebhookPostgresResult> => {
       const duplicateRes = await client.query(
-        `SELECT id, invoice_id, invoice_number, client_organization,
+        `SELECT id, invoice_id, invoice_number, organization_id, client_organization,
                 razorpay_order_id, razorpay_payment_id, webhook_event_id,
                 amount_paise, currency, signature_verified, status,
                 created_at, settled_at
@@ -1656,7 +1940,7 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
       if (duplicateRes.rows[0]) {
         const dupOrder = mapPaymentOrderRow(duplicateRes.rows[0]);
         const dupInvRes = await client.query(
-          `SELECT id, invoice_number, client_organization, service_description,
+          `SELECT id, invoice_number, organization_id, client_organization, service_description,
                   subtotal_inr, gst_inr, total_inr, currency, due_date,
                   payment_reference, status, issued_at
            FROM private.ycs_invoices
@@ -1674,7 +1958,7 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
       }
 
       const orderRes = await client.query(
-        `SELECT id, invoice_id, invoice_number, client_organization,
+        `SELECT id, invoice_id, invoice_number, organization_id, client_organization,
                 razorpay_order_id, razorpay_payment_id, webhook_event_id,
                 amount_paise, currency, signature_verified, status,
                 created_at, settled_at
@@ -1707,7 +1991,7 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
       }
 
       const invRes = await client.query(
-        `SELECT id, invoice_number, client_organization, service_description,
+        `SELECT id, invoice_number, organization_id, client_organization, service_description,
                 subtotal_inr, gst_inr, total_inr, currency, due_date,
                 payment_reference, status, issued_at
          FROM private.ycs_invoices
@@ -1785,6 +2069,7 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
         id: generateUuidLikeId("ntf"),
         referenceCode: `YCS-NTF-${year}-${generateShortEntropyHex(3)}`,
         recipientRole: "employer",
+        ...(paidInvoice.organizationId ? { recipientOrgId: paidInvoice.organizationId } : {}),
         recipientOrg: paidInvoice.clientOrganization,
         category: "PAYROLL_FINANCE",
         priority: "high",
@@ -1834,21 +2119,40 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
         createdAt: nowIso,
       });
 
-      const contactRes = await client.query<{ contact_email: string }>(
-        `SELECT contact_email
-         FROM private.ycs_employer_requirements
-         WHERE lower(organization_name) = lower($1)
-         ORDER BY submitted_at DESC
-         LIMIT 1`,
-        [paidInvoice.clientOrganization],
-      );
+      const resolvedOrgId = paidInvoice.organizationId ?? paidOrder.organizationId ?? "";
+      let clientContactEmail: string | null = null;
+      if (resolvedOrgId) {
+        const reqContactRes = await client.query<{ contact_email: string }>(
+          `SELECT contact_email
+           FROM private.ycs_employer_requirements
+           WHERE organization_id = $1
+           ORDER BY submitted_at DESC
+           LIMIT 1`,
+          [resolvedOrgId],
+        );
+        clientContactEmail = reqContactRes.rows[0]?.contact_email?.toLowerCase() ?? null;
+        if (!clientContactEmail) {
+          const memberContactRes = await client.query<{ email: string }>(
+            `SELECT a.email
+             FROM private.ycs_organization_memberships m
+             JOIN private.ycs_auth_accounts a ON a.id = m.user_id
+             WHERE m.organization_id = $1
+               AND m.status = 'active'
+               AND a.account_status = 'active'
+             ORDER BY m.created_at ASC
+             LIMIT 1`,
+            [resolvedOrgId],
+          );
+          clientContactEmail = memberContactRes.rows[0]?.email?.toLowerCase() ?? null;
+        }
+      }
 
       return {
         ok: true,
         idempotentDuplicate: false,
         paymentOrder: paidOrder,
         invoice: paidInvoice,
-        clientContactEmail: contactRes.rows[0]?.contact_email ?? null,
+        clientContactEmail,
       };
     },
   );
@@ -1880,6 +2184,12 @@ export async function seedBaselineDemoDataToPostgres(): Promise<{
       return { seeded: false, reason: "Database already contains job records." };
     }
 
+    for (const org of INITIAL_ORGANIZATIONS) {
+      await upsertOrganizationWithClient(client, org);
+    }
+    for (const mem of INITIAL_ORGANIZATION_MEMBERSHIPS) {
+      await upsertMembershipWithClient(client, mem);
+    }
     for (const job of YCS_JOBS) await upsertJobWithClient(client, job);
     for (const req of INITIAL_EMPLOYER_REQUIREMENTS) {
       await upsertRequirementWithClient(client, req);
@@ -1964,9 +2274,29 @@ export async function hydrateDomainsFromPostgres(
       await Promise.all(
         uniqueDomains.map(async (domain) => {
           switch (domain) {
+            case "organizations": {
+              const res = await client.query<DbOrgRow>(
+                `SELECT id, display_name, legal_name, status, verification_status,
+                        created_by_user_id, created_at
+                 FROM private.ycs_organizations
+                 ORDER BY created_at DESC`,
+              );
+              snapshot.organizations = res.rows.map(mapOrganizationRow);
+              break;
+            }
+            case "memberships": {
+              const res = await client.query<DbMembershipRow>(
+                `SELECT id, organization_id, user_id, member_role, status,
+                        created_at, updated_at
+                 FROM private.ycs_organization_memberships
+                 ORDER BY created_at DESC`,
+              );
+              snapshot.organizationMemberships = res.rows.map(mapMembershipRow);
+              break;
+            }
             case "jobs": {
               const res = await client.query(
-                `SELECT id, slug, title, employer_display, industry, city, state,
+                `SELECT id, slug, title, organization_id, employer_display, industry, city, state,
                         work_mode, employment_type, experience_level, experience_range,
                         salary_min_inr, salary_max_inr, compensation_period, salary_disclosed,
                         published_at, closing_date, status, summary, responsibilities,
@@ -1978,6 +2308,7 @@ export async function hydrateDomainsFromPostgres(
                 id: String(r.id),
                 slug: String(r.slug),
                 title: String(r.title),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 employerDisplay: String(r.employer_display),
                 industry: String(r.industry),
                 city: String(r.city),
@@ -2030,7 +2361,7 @@ export async function hydrateDomainsFromPostgres(
             }
             case "applications": {
               const res = await client.query(
-                `SELECT id, reference_code, job_id, job_slug, job_title, employer_display,
+                `SELECT id, reference_code, job_id, job_slug, job_title, organization_id, employer_display,
                         candidate_name, candidate_email, candidate_user_id, candidate_phone,
                         current_location, experience_years, notice_period, cv_summary,
                         consent_accepted, stage, submitted_at
@@ -2043,6 +2374,7 @@ export async function hydrateDomainsFromPostgres(
                 jobId: String(r.job_id),
                 jobSlug: String(r.job_slug),
                 jobTitle: String(r.job_title),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 employerDisplay: String(r.employer_display),
                 candidateName: String(r.candidate_name),
                 candidateEmail: String(r.candidate_email),
@@ -2060,7 +2392,7 @@ export async function hydrateDomainsFromPostgres(
             }
             case "requirements": {
               const res = await client.query(
-                `SELECT id, reference_code, organization_name, contact_name, contact_email,
+                `SELECT id, reference_code, organization_id, organization_name, contact_name, contact_email,
                         contact_phone, role_title, service_model, work_mode, headcount,
                         location_city, budget_summary, notes, consent_accepted, status, submitted_at
                  FROM private.ycs_employer_requirements
@@ -2069,6 +2401,7 @@ export async function hydrateDomainsFromPostgres(
               snapshot.requirements = res.rows.map((r) => ({
                 id: String(r.id),
                 referenceCode: String(r.reference_code),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 organizationName: String(r.organization_name),
                 contactName: String(r.contact_name),
                 contactEmail: String(r.contact_email),
@@ -2089,7 +2422,7 @@ export async function hydrateDomainsFromPostgres(
             case "interviews": {
               const res = await client.query(
                 `SELECT id, reference_code, application_id, candidate_name, job_title,
-                        employer_display, scheduled_at, mode, location_or_link,
+                        organization_id, employer_display, scheduled_at, mode, location_or_link,
                         interviewer, status, outcome_notes
                  FROM private.ycs_interviews
                  ORDER BY created_at DESC`,
@@ -2100,6 +2433,7 @@ export async function hydrateDomainsFromPostgres(
                 applicationId: String(r.application_id),
                 candidateName: String(r.candidate_name),
                 jobTitle: String(r.job_title),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 employerDisplay: String(r.employer_display),
                 scheduledAt: String(r.scheduled_at),
                 mode: r.mode as InterviewRecord["mode"],
@@ -2112,7 +2446,7 @@ export async function hydrateDomainsFromPostgres(
             }
             case "assignments": {
               const res = await client.query(
-                `SELECT id, reference_code, worker_name, worker_email, client_organization,
+                `SELECT id, reference_code, worker_name, worker_email, organization_id, client_organization,
                         role_title, worksite_city, employer_of_record_note, start_date,
                         monthly_gross_inr, status
                  FROM private.ycs_staffing_assignments
@@ -2123,6 +2457,7 @@ export async function hydrateDomainsFromPostgres(
                 referenceCode: String(r.reference_code),
                 workerName: String(r.worker_name),
                 ...(r.worker_email ? { workerEmail: String(r.worker_email) } : {}),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 clientOrganization: String(r.client_organization),
                 roleTitle: String(r.role_title),
                 worksiteCity: String(r.worksite_city),
@@ -2136,7 +2471,7 @@ export async function hydrateDomainsFromPostgres(
             case "attendance": {
               const res = await client.query(
                 `SELECT id, reference_code, assignment_id, worker_name, worker_email,
-                        client_organization, period_label, work_date, status, source,
+                        organization_id, client_organization, period_label, work_date, status, source,
                         note, reviewed_by, updated_at
                  FROM private.ycs_attendance_records
                  ORDER BY updated_at DESC`,
@@ -2147,6 +2482,7 @@ export async function hydrateDomainsFromPostgres(
                 assignmentId: String(r.assignment_id),
                 workerName: String(r.worker_name),
                 ...(r.worker_email ? { workerEmail: String(r.worker_email) } : {}),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 clientOrganization: String(r.client_organization),
                 periodLabel: String(r.period_label),
                 workDate: toIsoDate(r.work_date),
@@ -2161,7 +2497,7 @@ export async function hydrateDomainsFromPostgres(
             case "leave": {
               const res = await client.query(
                 `SELECT id, reference_code, assignment_id, requester_email, worker_name,
-                        client_organization, leave_type, start_date, end_date,
+                        organization_id, client_organization, leave_type, start_date, end_date,
                         days_requested, reason_summary, status, reviewed_by, reviewed_at, created_at
                  FROM private.ycs_leave_requests
                  ORDER BY created_at DESC`,
@@ -2172,6 +2508,7 @@ export async function hydrateDomainsFromPostgres(
                 assignmentId: String(r.assignment_id),
                 requesterEmail: String(r.requester_email),
                 workerName: String(r.worker_name),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 clientOrganization: String(r.client_organization),
                 leaveType: r.leave_type as LeaveRequestRecord["leaveType"],
                 startDate: toIsoDate(r.start_date),
@@ -2187,7 +2524,7 @@ export async function hydrateDomainsFromPostgres(
             }
             case "payroll": {
               const res = await client.query(
-                `SELECT id, reference_code, assignment_id, worker_name, client_organization,
+                `SELECT id, reference_code, assignment_id, worker_name, organization_id, client_organization,
                         period_label, payable_days, present_days, gross_inr,
                         deductions_inr, net_payable_inr, status, attendance_source_note
                  FROM private.ycs_payroll_runs
@@ -2198,6 +2535,7 @@ export async function hydrateDomainsFromPostgres(
                 referenceCode: String(r.reference_code),
                 assignmentId: String(r.assignment_id),
                 workerName: String(r.worker_name),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 clientOrganization: String(r.client_organization),
                 periodLabel: String(r.period_label),
                 payableDays: Number(r.payable_days),
@@ -2214,7 +2552,7 @@ export async function hydrateDomainsFromPostgres(
             }
             case "invoices": {
               const res = await client.query(
-                `SELECT id, invoice_number, client_organization, service_description,
+                `SELECT id, invoice_number, organization_id, client_organization, service_description,
                         subtotal_inr, gst_inr, total_inr, due_date,
                         payment_reference, status, issued_at
                  FROM private.ycs_invoices
@@ -2225,7 +2563,7 @@ export async function hydrateDomainsFromPostgres(
             }
             case "payment_orders": {
               const res = await client.query(
-                `SELECT id, invoice_id, invoice_number, client_organization,
+                `SELECT id, invoice_id, invoice_number, organization_id, client_organization,
                         razorpay_order_id, razorpay_payment_id, webhook_event_id,
                         amount_paise, signature_verified, status,
                         created_at, settled_at
@@ -2343,7 +2681,7 @@ export async function hydrateDomainsFromPostgres(
             }
             case "notifications": {
               const res = await client.query(
-                `SELECT id, reference_code, recipient_email, recipient_role, recipient_org,
+                `SELECT id, reference_code, recipient_email, recipient_role, recipient_org_id, recipient_org,
                         category, priority, title, message, target_href, related_ref,
                         is_read, created_at, read_at
                  FROM private.ycs_notifications
@@ -2357,6 +2695,7 @@ export async function hydrateDomainsFromPostgres(
                 ...(r.recipient_role
                   ? { recipientRole: r.recipient_role as InAppNotificationRecord["recipientRole"] }
                   : {}),
+                ...(r.recipient_org_id ? { recipientOrgId: String(r.recipient_org_id) } : {}),
                 ...(r.recipient_org ? { recipientOrg: String(r.recipient_org) } : {}),
                 category: r.category as InAppNotificationRecord["category"],
                 priority: r.priority as InAppNotificationRecord["priority"],
@@ -2427,7 +2766,7 @@ export async function hydrateDomainsFromPostgres(
             case "documents": {
               const res = await client.query(
                 `SELECT id, reference_code, bucket, object_key, file_name, mime_type,
-                        size_bytes, category, owner_email, organization_name, related_ref,
+                        size_bytes, category, owner_email, organization_id, organization_name, related_ref,
                         sha256_checksum, uploaded_at
                  FROM private.ycs_documents
                  ORDER BY uploaded_at DESC`,
@@ -2442,6 +2781,7 @@ export async function hydrateDomainsFromPostgres(
                 sizeBytes: Number(r.size_bytes),
                 category: r.category as DocumentRecord["category"],
                 ownerEmail: String(r.owner_email),
+                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
                 organizationName: String(r.organization_name ?? ""),
                 relatedRef: String(r.related_ref ?? ""),
                 sha256Checksum: String(r.sha256_checksum ?? ""),

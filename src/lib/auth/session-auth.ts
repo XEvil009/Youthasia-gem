@@ -5,6 +5,7 @@ import {
   createHmac,
   randomBytes,
   randomInt,
+  randomUUID,
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
@@ -15,22 +16,36 @@ import {
   dbClearRateLimit,
   dbConsumeStaffInvite,
   dbCreateAuthAccount,
+  dbCreateOrganizationWithMembership,
   dbFindAdminAccountEmail,
   dbFindStaffInviteByTokenHash,
   dbGetAuthAccountByEmail,
   dbGetAuthAccountById,
+  dbGetOrganizationById,
   dbHasAdminAccount,
   dbIncrementAuthVerificationAttempts,
   dbInsertStaffInvite,
   dbListAuthAccounts,
+  dbListMembershipsForUser,
   dbListStaffInvites,
   dbMarkAuthEmailVerified,
   dbRecordRateLimitFailure,
+  dbSetUserOrganizationMembership,
+  dbUpdateAuthAccountOrganization,
   dbUpdateAuthAccountStatus,
   dbUpdateAuthVerificationCode,
+  dbUpdateOrganizationAndMembershipStatus,
   isDatabaseConfigured,
   type PersistedAuthAccount,
 } from "@/lib/database/ycs-repository";
+import {
+  createOrganizationRecord,
+  getOrganizationById,
+  listOrganizationMemberships,
+  setOrganizationMembership,
+  updateOrganizationStatus,
+} from "@/modules/platform/store";
+import type { OrganizationMembershipState } from "@/modules/platform/types";
 import {
   createSupabaseAdminClient,
   isSupabaseAdminConfigured,
@@ -49,14 +64,21 @@ export type AccountVerificationState =
 
 export type AuthUserRecord = PersistedAuthAccount;
 
+export interface SessionMembershipSummary {
+  organizationId: string;
+  status: OrganizationMembershipState;
+}
+
 export interface PublicAuthUser {
   id: string;
   email: string;
   fullName: string;
+  organizationId: string;
   organizationName: string;
   role: AuthRole;
   accountStatus: AccountVerificationState;
   emailVerified: boolean;
+  memberships?: readonly SessionMembershipSummary[];
   createdAt: string;
 }
 
@@ -75,10 +97,12 @@ export interface SessionPayload {
   sub: string;
   email: string;
   fullName: string;
+  organizationId: string;
   organizationName: string;
   role: AuthRole;
   accountStatus: AccountVerificationState;
   emailVerified: boolean;
+  memberships?: readonly SessionMembershipSummary[];
   exp: number;
 }
 
@@ -257,6 +281,13 @@ export function mapSupabaseUserToPublicAuthUser(sbUser: User): PublicAuthUser {
     accountStatus = "active";
   }
 
+  const metaOrgId =
+    typeof sbUser.app_metadata?.ycs_org_id === "string"
+      ? sbUser.app_metadata.ycs_org_id.trim()
+      : role === "staff" || role === "admin"
+        ? "org-ycs-internal"
+        : "";
+
   return {
     id: sbUser.id,
     email: (sbUser.email ?? "").toLowerCase(),
@@ -265,6 +296,7 @@ export function mapSupabaseUserToPublicAuthUser(sbUser: User): PublicAuthUser {
       sbUser.user_metadata.full_name.trim().length > 0
         ? sbUser.user_metadata.full_name.trim()
         : (sbUser.email ?? ""),
+    organizationId: metaOrgId,
     organizationName:
       typeof sbUser.user_metadata?.organization_name === "string"
         ? sbUser.user_metadata.organization_name.trim()
@@ -281,11 +313,84 @@ function toSessionFromPublicUser(user: PublicAuthUser): SessionPayload {
     sub: user.id,
     email: user.email,
     fullName: user.fullName,
+    organizationId: user.organizationId,
     organizationName: user.organizationName,
     role: user.role,
     accountStatus: user.accountStatus,
     emailVerified: user.emailVerified,
+    ...(user.memberships ? { memberships: user.memberships } : {}),
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+  };
+}
+
+async function resolveUserMemberships(
+  userId: string,
+  fallbackOrgId: string,
+  accountStatus: AccountVerificationState,
+  role: AuthRole,
+): Promise<SessionMembershipSummary[] | undefined> {
+  if (role !== "employer") return undefined;
+
+  if (await isDatabaseConfigured()) {
+    const dbRows = await dbListMembershipsForUser(userId);
+    if (dbRows && dbRows.length > 0) {
+      return dbRows.map((m) => ({
+        organizationId: m.organizationId,
+        status: m.status,
+      }));
+    }
+  }
+
+  const storeRows = listOrganizationMemberships(userId);
+  if (storeRows.length > 0) {
+    return storeRows.map((m) => {
+      const org = getOrganizationById(m.organizationId);
+      const effectiveStatus: OrganizationMembershipState =
+        org && org.status === "suspended" ? "suspended" : m.status;
+      return {
+        organizationId: m.organizationId,
+        status: effectiveStatus,
+      };
+    });
+  }
+
+  if (fallbackOrgId.trim()) {
+    const org = getOrganizationById(fallbackOrgId.trim());
+    if (org && org.status !== "active") {
+      return [
+        {
+          organizationId: fallbackOrgId.trim(),
+          status: org.status === "suspended" ? "suspended" : "pending",
+        },
+      ];
+    }
+    return [
+      {
+        organizationId: fallbackOrgId.trim(),
+        status: accountStatus === "active" ? "active" : "pending",
+      },
+    ];
+  }
+
+  return [];
+}
+
+async function attachEmployerMemberships(
+  user: PublicAuthUser,
+): Promise<PublicAuthUser> {
+  if (user.role !== "employer") return user;
+  const memberships = await resolveUserMemberships(
+    user.id,
+    user.organizationId,
+    user.accountStatus,
+    user.role,
+  );
+  if (!memberships) return user;
+  const primaryActive = memberships.find((m) => m.status === "active");
+  return {
+    ...user,
+    organizationId: primaryActive?.organizationId ?? user.organizationId,
+    memberships,
   };
 }
 
@@ -393,10 +498,12 @@ export function signSessionToken(user: PublicAuthUser): string {
     sub: user.id,
     email: user.email,
     fullName: user.fullName,
+    organizationId: user.organizationId,
     organizationName: user.organizationName,
     role: user.role,
     accountStatus: user.accountStatus,
     emailVerified: user.emailVerified,
+    ...(user.memberships ? { memberships: user.memberships } : {}),
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
   };
   const body = toBase64Url(JSON.stringify(payload));
@@ -441,21 +548,30 @@ export function verifySessionToken(token: string): SessionPayload | null {
     if (parsed.accountStatus === "suspended") {
       return null;
     }
-    return parsed;
+    return {
+      ...parsed,
+      organizationId:
+        typeof parsed.organizationId === "string" ? parsed.organizationId : "",
+    };
   } catch {
     return null;
   }
 }
 
-export function toPublicUser(user: AuthUserRecord): PublicAuthUser {
+export function toPublicUser(
+  user: AuthUserRecord,
+  memberships?: readonly SessionMembershipSummary[],
+): PublicAuthUser {
   return {
     id: user.id,
     email: user.email,
     fullName: user.fullName,
+    organizationId: user.organizationId ?? "",
     organizationName: user.organizationName,
     role: user.role,
     accountStatus: user.accountStatus,
     emailVerified: user.emailVerified,
+    ...(memberships ? { memberships } : {}),
     createdAt: user.createdAt,
   };
 }
@@ -706,6 +822,7 @@ export async function bootstrapFirstAdmin(input: {
       app_metadata: {
         ycs_role: "admin",
         account_status: "active",
+        ycs_org_id: "org-ycs-internal",
       },
     });
     if (createError || !created.user) {
@@ -744,6 +861,7 @@ export async function bootstrapFirstAdmin(input: {
     id: `usr-admin-${Date.now()}-${randomInt(100, 999)}`,
     email,
     fullName,
+    organizationId: "org-ycs-internal",
     organizationName: "Youthasia Consultancy Services",
     role: "admin",
     accountStatus: "active",
@@ -899,6 +1017,9 @@ export async function registerPublicAccount(input: {
       };
     }
 
+    // Always mint a distinct canonical organizationId per employer signup — never reuse by display name
+    const mintedOrgId = rawType === "employer" ? `org-${randomUUID()}` : "";
+
     const admin = createSupabaseAdminClient();
     let finalUser = data.user;
     if (admin) {
@@ -910,6 +1031,7 @@ export async function registerPublicAccount(input: {
               ? "pending_review"
               : "active"
             : initialStatus,
+          ...(mintedOrgId ? { ycs_org_id: mintedOrgId } : {}),
         },
       });
       if (updated?.user) {
@@ -917,11 +1039,37 @@ export async function registerPublicAccount(input: {
       }
     }
 
+    if (rawType === "employer" && mintedOrgId) {
+      const org = createOrganizationRecord({
+        id: mintedOrgId,
+        displayName: organizationName,
+        legalName: organizationName,
+        status: "pending_review",
+        verificationStatus: "pending",
+        createdByUserId: finalUser.id,
+      });
+      const membership = setOrganizationMembership({
+        organizationId: mintedOrgId,
+        userId: finalUser.id,
+        memberRole: "employer_admin",
+        status: "pending",
+      });
+      if (await isDatabaseConfigured()) {
+        await dbCreateOrganizationWithMembership({
+          organization: org,
+          membership,
+        });
+      }
+    }
+
     await recordRateLimitFailure(`register:ip:${ipKey}`, MAX_IP_FAILURES);
 
+    const mappedUser = await attachEmployerMemberships(
+      mapSupabaseUserToPublicAuthUser(finalUser),
+    );
     return {
       ok: true,
-      user: mapSupabaseUserToPublicAuthUser(finalUser),
+      user: mappedUser,
       token: data.session?.access_token ?? null,
       otpForMailerOnly: null,
     };
@@ -936,6 +1084,8 @@ export async function registerPublicAccount(input: {
   }
 
   const id = `usr-${Date.now()}-${randomInt(1000, 9999)}`;
+  // Every employer registration gets its own fresh organizationId; duplicate names stay strictly isolated
+  const mintedOrgId = rawType === "employer" ? `org-${randomUUID()}` : "";
   const verificationOtp = generateSixDigitOtp();
   const verificationCodeHash = hashVerificationOtp(id, verificationOtp);
   const verificationExpiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
@@ -944,6 +1094,7 @@ export async function registerPublicAccount(input: {
     id,
     email,
     fullName,
+    organizationId: mintedOrgId,
     organizationName: rawType === "employer" ? organizationName : "",
     role: rawType,
     accountStatus: rawType === "employer" ? "pending_review" : "pending_verification",
@@ -955,7 +1106,8 @@ export async function registerPublicAccount(input: {
     createdAt: new Date().toISOString(),
   };
 
-  if (await isDatabaseConfigured()) {
+  const dbConfigured = await isDatabaseConfigured();
+  if (dbConfigured) {
     const dbRes = await dbCreateAuthAccount(record);
     if (!dbRes.ok) {
       return {
@@ -970,9 +1122,41 @@ export async function registerPublicAccount(input: {
     getUserStore().unshift(record);
   }
 
+  let initialMemberships: SessionMembershipSummary[] | undefined;
+  if (rawType === "employer" && mintedOrgId) {
+    const org = createOrganizationRecord({
+      id: mintedOrgId,
+      displayName: organizationName,
+      legalName: organizationName,
+      status: "pending_review",
+      verificationStatus: "pending",
+      createdByUserId: record.id,
+    });
+    const membership = setOrganizationMembership({
+      organizationId: mintedOrgId,
+      userId: record.id,
+      memberRole: "employer_admin",
+      status: "pending",
+    });
+    if (dbConfigured) {
+      const persistedOrg = await dbCreateOrganizationWithMembership({
+        organization: org,
+        membership,
+      });
+      if (!persistedOrg) {
+        return {
+          ok: false,
+          status: 500,
+          error: "Unable to persist organization and membership record.",
+        };
+      }
+    }
+    initialMemberships = [{ organizationId: mintedOrgId, status: "pending" }];
+  }
+
   await recordRateLimitFailure(`register:ip:${ipKey}`, MAX_IP_FAILURES);
 
-  const publicUser = toPublicUser(record);
+  const publicUser = toPublicUser(record, initialMemberships);
   return {
     ok: true,
     user: publicUser,
@@ -1061,7 +1245,9 @@ export async function loginWithCredentials(input: {
       return { ok: false, status: 401, error: "Invalid email or password." };
     }
 
-    const mapped = mapSupabaseUserToPublicAuthUser(data.user);
+    const mapped = await attachEmployerMemberships(
+      mapSupabaseUserToPublicAuthUser(data.user),
+    );
     if (mapped.accountStatus === "suspended") {
       await supabase.auth.signOut().catch(() => undefined);
       return {
@@ -1099,6 +1285,7 @@ export async function loginWithCredentials(input: {
             id: "usr-env-admin",
             email,
             fullName: "YCS Administrator",
+            organizationId: "org-ycs-internal",
             organizationName: "Youthasia Consultancy Services",
             role: "admin",
             accountStatus: "active",
@@ -1142,7 +1329,7 @@ export async function loginWithCredentials(input: {
 
   await clearRateLimit(`login:email:${email}`);
 
-  const publicUser = toPublicUser(user);
+  const publicUser = await attachEmployerMemberships(toPublicUser(user));
   return {
     ok: true,
     user: publicUser,
@@ -1613,6 +1800,7 @@ export async function acceptStaffInvitation(input: {
       app_metadata: {
         ycs_role: "staff",
         account_status: "active",
+        ycs_org_id: "org-ycs-internal",
       },
     });
     if (createError || !created.user) {
@@ -1649,6 +1837,7 @@ export async function acceptStaffInvitation(input: {
     id: `usr-staff-${Date.now()}-${randomInt(100, 999)}`,
     email: invite.email,
     fullName,
+    organizationId: "org-ycs-internal",
     organizationName: invite.organizationName,
     role: "staff",
     accountStatus: "active",
@@ -1693,22 +1882,90 @@ export async function acceptStaffInvitation(input: {
 export async function listRegisteredAccounts(): Promise<PublicAuthUser[]> {
   if (isSupabaseAuthConfigured()) {
     const users = (await listAllSupabaseUsers()) ?? [];
-    return users
+    const mapped = users
       .map(mapSupabaseUserToPublicAuthUser)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return Promise.all(mapped.map(attachEmployerMemberships));
   }
 
   if (await isDatabaseConfigured()) {
     const rows = (await dbListAuthAccounts()) ?? [];
-    return rows.map(toPublicUser);
+    return Promise.all(rows.map((r) => attachEmployerMemberships(toPublicUser(r))));
   }
-  return getUserStore().map(toPublicUser);
+  return Promise.all(getUserStore().map((r) => attachEmployerMemberships(toPublicUser(r))));
+}
+
+export async function assignUserOrganizationMembership(input: {
+  organizationId: string;
+  userId: string;
+  memberRole?: "employer_admin" | "employer_member";
+  status: OrganizationMembershipState;
+}): Promise<SessionMembershipSummary | null> {
+  const orgId = input.organizationId.trim();
+  const userId = input.userId.trim();
+  if (!orgId || !userId) return null;
+
+  const dbConfigured = await isDatabaseConfigured();
+  const org = dbConfigured
+    ? ((await dbGetOrganizationById(orgId)) ?? getOrganizationById(orgId))
+    : getOrganizationById(orgId);
+  if (!org) return null;
+
+  const membership = setOrganizationMembership({
+    organizationId: orgId,
+    userId,
+    memberRole: input.memberRole ?? "employer_member",
+    status: input.status,
+  });
+
+  if (dbConfigured) {
+    const persisted = await dbSetUserOrganizationMembership(membership);
+    if (!persisted) return null;
+  }
+
+  return {
+    organizationId: membership.organizationId,
+    status: membership.status,
+  };
 }
 
 export async function updateRegisteredAccountStatus(
   userId: string,
   accountStatus: AccountVerificationState,
+  targetOrganizationId?: string,
 ): Promise<PublicAuthUser | null> {
+  const cleanTargetOrgId = targetOrganizationId?.trim();
+  const dbConfigured = await isDatabaseConfigured();
+
+  let targetOrgRecord: ReturnType<typeof getOrganizationById> = null;
+  if (cleanTargetOrgId) {
+    targetOrgRecord = dbConfigured
+      ? ((await dbGetOrganizationById(cleanTargetOrgId)) ?? getOrganizationById(cleanTargetOrgId))
+      : getOrganizationById(cleanTargetOrgId);
+    if (!targetOrgRecord) {
+      return null;
+    }
+  }
+
+  const membershipStatus: OrganizationMembershipState =
+    accountStatus === "active"
+      ? "active"
+      : accountStatus === "suspended"
+        ? "suspended"
+        : "pending";
+  const orgStatus =
+    accountStatus === "active"
+      ? "active"
+      : accountStatus === "suspended"
+        ? "suspended"
+        : "pending_review";
+  const verificationStatus =
+    accountStatus === "active"
+      ? "verified"
+      : accountStatus === "suspended"
+        ? "rejected"
+        : "pending";
+
   if (isSupabaseAuthConfigured()) {
     const admin = createSupabaseAdminClient();
     if (!admin) return null;
@@ -1716,28 +1973,119 @@ export async function updateRegisteredAccountStatus(
     const { data: existing, error: fetchError } = await admin.auth.admin.getUserById(userId);
     if (fetchError || !existing.user) return null;
 
+    const resolvedOrgId =
+      cleanTargetOrgId ||
+      (typeof existing.user.app_metadata?.ycs_org_id === "string"
+        ? existing.user.app_metadata.ycs_org_id.trim()
+        : "");
+
     const { data: updated, error: updateError } = await admin.auth.admin.updateUserById(
       userId,
       {
+        ...(targetOrgRecord
+          ? {
+              user_metadata: {
+                ...existing.user.user_metadata,
+                organization_name: targetOrgRecord.displayName,
+              },
+            }
+          : {}),
         app_metadata: {
           ...existing.user.app_metadata,
           account_status: accountStatus,
+          ...(resolvedOrgId ? { ycs_org_id: resolvedOrgId } : {}),
         },
         ban_duration: accountStatus === "suspended" ? "876000h" : "none",
       },
     );
     if (updateError || !updated.user) return null;
-    return mapSupabaseUserToPublicAuthUser(updated.user);
+
+    const mapped = mapSupabaseUserToPublicAuthUser(updated.user);
+    if (mapped.role === "employer" && resolvedOrgId) {
+      if (cleanTargetOrgId) {
+        const mem = setOrganizationMembership({
+          organizationId: resolvedOrgId,
+          userId,
+          memberRole: "employer_member",
+          status: membershipStatus,
+        });
+        if (dbConfigured) await dbSetUserOrganizationMembership(mem);
+      } else {
+        updateOrganizationStatus(resolvedOrgId, { status: orgStatus, verificationStatus });
+        setOrganizationMembership({
+          organizationId: resolvedOrgId,
+          userId,
+          status: membershipStatus,
+        });
+        if (dbConfigured) {
+          await dbUpdateOrganizationAndMembershipStatus({
+            organizationId: resolvedOrgId,
+            userId,
+            organizationStatus: orgStatus,
+            verificationStatus,
+            membershipStatus,
+          });
+        }
+      }
+    }
+    return attachEmployerMemberships(mapped);
   }
 
-  if (await isDatabaseConfigured()) {
-    const updated = await dbUpdateAuthAccountStatus(userId, accountStatus);
-    return updated ? toPublicUser(updated) : null;
+  let updatedUser: AuthUserRecord | null = null;
+  if (dbConfigured) {
+    if (cleanTargetOrgId && targetOrgRecord) {
+      await dbUpdateAuthAccountOrganization(
+        userId,
+        cleanTargetOrgId,
+        targetOrgRecord.displayName,
+      );
+    }
+    const dbRow = await dbUpdateAuthAccountStatus(userId, accountStatus);
+    updatedUser = dbRow ?? null;
+  } else {
+    const user = getUserStore().find((u) => u.id === userId);
+    if (user) {
+      if (cleanTargetOrgId && targetOrgRecord) {
+        user.organizationId = cleanTargetOrgId;
+        user.organizationName = targetOrgRecord.displayName;
+      }
+      user.accountStatus = accountStatus;
+      updatedUser = user;
+    }
   }
-  const user = getUserStore().find((u) => u.id === userId);
-  if (!user) return null;
-  user.accountStatus = accountStatus;
-  return toPublicUser(user);
+
+  if (!updatedUser) return null;
+
+  const effectiveOrgId = cleanTargetOrgId || updatedUser.organizationId;
+  if (updatedUser.role === "employer" && effectiveOrgId) {
+    if (cleanTargetOrgId) {
+      const mem = setOrganizationMembership({
+        organizationId: effectiveOrgId,
+        userId,
+        memberRole: "employer_member",
+        status: membershipStatus,
+      });
+      if (dbConfigured) await dbSetUserOrganizationMembership(mem);
+    } else {
+      updateOrganizationStatus(effectiveOrgId, { status: orgStatus, verificationStatus });
+      setOrganizationMembership({
+        organizationId: effectiveOrgId,
+        userId,
+        status: membershipStatus,
+      });
+      if (dbConfigured) {
+        await dbUpdateOrganizationAndMembershipStatus({
+          organizationId: effectiveOrgId,
+          userId,
+          organizationStatus: orgStatus,
+          verificationStatus,
+          membershipStatus,
+        });
+      }
+    }
+  }
+
+  return attachEmployerMemberships(toPublicUser(updatedUser));
 }
 
 /* ==================== REQUEST SESSION & VERIFICATION ENFORCEMENT ==================== */
@@ -1757,7 +2105,9 @@ export async function resolveRequestSession(
       const jwt = authHeader.slice(7).trim();
       const sbUser = await verifySupabaseBearerJwt(jwt);
       if (sbUser && sbUser.email) {
-        const mapped = mapSupabaseUserToPublicAuthUser(sbUser);
+        const mapped = await attachEmployerMemberships(
+          mapSupabaseUserToPublicAuthUser(sbUser),
+        );
         if (mapped.accountStatus === "suspended") {
           return null;
         }
@@ -1769,7 +2119,9 @@ export async function resolveRequestSession(
     try {
       const sbUser = await getCurrentUser();
       if (sbUser && sbUser.email) {
-        const mapped = mapSupabaseUserToPublicAuthUser(sbUser);
+        const mapped = await attachEmployerMemberships(
+          mapSupabaseUserToPublicAuthUser(sbUser),
+        );
         if (mapped.accountStatus === "suspended") {
           return null;
         }
@@ -1787,21 +2139,41 @@ export async function resolveRequestSession(
     const verified = verifySessionToken(token);
     if (verified) {
       if (verified.sub === "usr-env-admin") {
-        return verified;
+        return {
+          ...verified,
+          organizationId: verified.organizationId || "org-ycs-internal",
+        };
       }
       const liveUser = await findFallbackAccountById(verified.sub);
       if (liveUser) {
         if (liveUser.accountStatus === "suspended") {
           return null;
         }
+        const attached = await attachEmployerMemberships(toPublicUser(liveUser));
         return {
           ...verified,
-          email: liveUser.email,
-          fullName: liveUser.fullName,
-          organizationName: liveUser.organizationName,
-          role: liveUser.role,
-          accountStatus: liveUser.accountStatus,
-          emailVerified: liveUser.emailVerified,
+          email: attached.email,
+          fullName: attached.fullName,
+          organizationId: attached.organizationId,
+          organizationName: attached.organizationName,
+          role: attached.role,
+          accountStatus: attached.accountStatus,
+          emailVerified: attached.emailVerified,
+          ...(attached.memberships ? { memberships: attached.memberships } : {}),
+        };
+      }
+      if (verified.role === "employer") {
+        const memberships = await resolveUserMemberships(
+          verified.sub,
+          verified.organizationId,
+          verified.accountStatus,
+          verified.role,
+        );
+        const primaryActive = memberships?.find((m) => m.status === "active");
+        return {
+          ...verified,
+          organizationId: primaryActive?.organizationId ?? verified.organizationId,
+          ...(memberships ? { memberships } : {}),
         };
       }
       return verified;

@@ -84,6 +84,13 @@ export async function GET(request: NextRequest) {
 
   if (query.trim().length >= 2) {
     const domainsToHydrate = resolveSearchDomains(session.role, domain);
+    if (
+      session.role === "employer" &&
+      domainsToHydrate.length > 0 &&
+      !domainsToHydrate.includes("organizations")
+    ) {
+      domainsToHydrate.push("organizations");
+    }
     if (domainsToHydrate.length > 0) {
       try {
         await hydrateDomainsFromPostgres(domainsToHydrate);
@@ -100,7 +107,9 @@ export async function GET(request: NextRequest) {
       role: session.role,
       accountStatus: session.accountStatus,
       emailVerified: session.emailVerified,
+      organizationId: session.organizationId,
       organizationName: session.organizationName,
+      ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
     },
     query,
     domain,

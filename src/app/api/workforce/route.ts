@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  type SessionPayload,
+} from "@/lib/auth/session-auth";
 import {
   databaseErrorResponse,
   hydrateDomainsFromPostgres,
@@ -12,13 +16,31 @@ import {
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
+  hasEmployerOrganizationAccess,
   listAssignments,
   listPayrollRuns,
   restoreWorkspaceSnapshot,
   updateAssignmentStatus,
   updatePayrollStatus,
 } from "@/modules/platform/store";
-import type { AssignmentStatus, PayrollStatus } from "@/modules/platform/types";
+import type {
+  AssignmentStatus,
+  PayrollStatus,
+  SearchSessionScope,
+} from "@/modules/platform/types";
+
+function toSessionScope(session: SessionPayload): SearchSessionScope {
+  return {
+    userId: session.sub,
+    email: session.email,
+    role: session.role,
+    accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
+    organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
+  };
+}
 
 const ALLOWED_ASSIGNMENT_STATUSES: readonly AssignmentStatus[] = [
   "Onboarding",
@@ -42,7 +64,11 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    await hydrateDomainsFromPostgres(["assignments", "payroll"]);
+    await hydrateDomainsFromPostgres(
+      session.role === "employer"
+        ? ["assignments", "payroll", "organizations"]
+        : ["assignments", "payroll"],
+    );
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -54,16 +80,13 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (session.accountStatus !== "active" || !session.organizationName) {
-    return NextResponse.json({ assignments: [], payrollRuns: [] });
-  }
-  const org = session.organizationName.toLowerCase();
+  const scope = toSessionScope(session);
   return NextResponse.json({
-    assignments: listAssignments().filter(
-      (asg) => asg.clientOrganization.toLowerCase() === org,
+    assignments: listAssignments().filter((asg) =>
+      hasEmployerOrganizationAccess(scope, asg.organizationId),
     ),
-    payrollRuns: listPayrollRuns().filter(
-      (pay) => pay.clientOrganization.toLowerCase() === org,
+    payrollRuns: listPayrollRuns().filter((pay) =>
+      hasEmployerOrganizationAccess(scope, pay.organizationId),
     ),
   });
 }
@@ -111,6 +134,12 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({ payrollRun: result.record }, { status: 201 });
+  }
+
+  try {
+    await hydrateDomainsFromPostgres(["organizations"]);
+  } catch (error) {
+    return databaseErrorResponse(error);
   }
 
   const snapshot = captureWorkspaceSnapshot(["assignments", "auditLogs"]);

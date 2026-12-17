@@ -117,6 +117,7 @@ const BLOG_STATUSES: readonly BlogArticleStatus[] = [
 export function StaffRecruitmentView() {
   const {
     jobs,
+    organizations,
     enquiries,
     requirements,
     applications,
@@ -156,6 +157,7 @@ export function StaffRecruitmentView() {
 
   // Job creation state
   const [jobTitle, setJobTitle] = useState("");
+  const [jobOrgId, setJobOrgId] = useState("");
   const [jobEmployer, setJobEmployer] = useState("");
   const [jobCity, setJobCity] = useState("Kolkata");
   const [jobWorkMode, setJobWorkMode] = useState<WorkMode>("On-site");
@@ -173,6 +175,7 @@ export function StaffRecruitmentView() {
   // Assignment & payroll state
   const [asgWorker, setAsgWorker] = useState("");
   const [asgWorkerEmail, setAsgWorkerEmail] = useState("");
+  const [asgOrgId, setAsgOrgId] = useState("");
   const [asgClient, setAsgClient] = useState("");
   const [asgRole, setAsgRole] = useState("");
   const [asgCity, setAsgCity] = useState("Kolkata");
@@ -216,6 +219,7 @@ export function StaffRecruitmentView() {
   const handlePublishRequirementAsJob = async (req: EmployerRequirementRecord) => {
     const res = await publishJob({
       title: req.roleTitle,
+      ...(req.organizationId ? { organizationId: req.organizationId } : {}),
       employerDisplay: req.organizationName,
       city: req.locationCity,
       workMode: req.workMode,
@@ -239,6 +243,7 @@ export function StaffRecruitmentView() {
     e.preventDefault();
     const res = await publishJob({
       title: jobTitle,
+      ...(jobOrgId ? { organizationId: jobOrgId } : {}),
       employerDisplay: jobEmployer,
       city: jobCity,
       workMode: jobWorkMode,
@@ -253,6 +258,7 @@ export function StaffRecruitmentView() {
       return;
     }
     setJobTitle("");
+    setJobOrgId("");
     setJobEmployer("");
     setJobSummary("");
     showSuccess(`Published "${res.record.title}" to public job board.`);
@@ -281,6 +287,7 @@ export function StaffRecruitmentView() {
     const res = await createStaffingAssignment({
       workerName: asgWorker,
       workerEmail: asgWorkerEmail,
+      ...(asgOrgId ? { organizationId: asgOrgId } : {}),
       clientOrganization: asgClient,
       roleTitle: asgRole,
       worksiteCity: asgCity,
@@ -293,6 +300,7 @@ export function StaffRecruitmentView() {
     }
     setAsgWorker("");
     setAsgWorkerEmail("");
+    setAsgOrgId("");
     setAsgClient("");
     setAsgRole("");
     showSuccess(`Staffing assignment ${res.record.referenceCode} created.`);
@@ -545,6 +553,33 @@ export function StaffRecruitmentView() {
                     className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
                   />
                 </div>
+                {organizations.length > 0 && (
+                  <div>
+                    <label htmlFor="pub-org" className="block font-semibold text-[var(--ycs-color-primary)]">
+                      Client organization tenant (ID)
+                    </label>
+                    <select
+                      id="pub-org"
+                      value={jobOrgId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setJobOrgId(nextId);
+                        const org = organizations.find((item) => item.id === nextId);
+                        if (org) {
+                          setJobEmployer(org.displayName);
+                        }
+                      }}
+                      className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                    >
+                      <option value="">Custom display name only</option>
+                      {organizations.map((org) => (
+                        <option key={org.id} value={org.id}>
+                          {org.displayName} ({org.id}) · {org.status}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label htmlFor="pub-emp" className="block font-semibold text-[var(--ycs-color-primary)]">
                     Authorized employer display name
@@ -977,6 +1012,33 @@ export function StaffRecruitmentView() {
                     />
                   </div>
                 </div>
+                {organizations.length > 0 && (
+                  <div>
+                    <label htmlFor="asg-org" className="block font-semibold text-[var(--ycs-color-primary)]">
+                      Client organization tenant (ID)
+                    </label>
+                    <select
+                      id="asg-org"
+                      value={asgOrgId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setAsgOrgId(nextId);
+                        const org = organizations.find((item) => item.id === nextId);
+                        if (org) {
+                          setAsgClient(org.displayName);
+                        }
+                      }}
+                      className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                    >
+                      <option value="">Select verified organization</option>
+                      {organizations.map((org) => (
+                        <option key={org.id} value={org.id}>
+                          {org.displayName} ({org.id}) · {org.status}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label htmlFor="asg-c" className="block font-semibold text-[var(--ycs-color-primary)]">
                     Client organization

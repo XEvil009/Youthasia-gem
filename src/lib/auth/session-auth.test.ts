@@ -74,6 +74,7 @@ vi.mock("@/lib/supabase/admin", async () => {
 
 import {
   acceptStaffInvitation,
+  assignUserOrganizationMembership,
   bootstrapFirstAdmin,
   createStaffInvitation,
   getAuthSystemStatus,
@@ -95,17 +96,34 @@ import { POST as postInvite } from "@/app/api/auth/invitations/route";
 import { POST as postLogin } from "@/app/api/auth/login/route";
 import { POST as postRegister } from "@/app/api/auth/register/route";
 import { POST as postVerifySession } from "@/app/api/auth/session/route";
-import { GET as getDocuments } from "@/app/api/documents/route";
+import { GET as getDocuments, POST as postDocuments } from "@/app/api/documents/route";
+import {
+  GET as getEmployerRequirements,
+  POST as postEmployerRequirements,
+} from "@/app/api/employer-requirements/route";
 import { GET as getInterviews } from "@/app/api/interviews/route";
 import { GET as getInvoices } from "@/app/api/invoices/route";
 import { GET as getJobs, POST as postJobs } from "@/app/api/jobs/route";
 import { GET as getNotifications } from "@/app/api/notifications/route";
+import { GET as getOrganizations } from "@/app/api/organizations/route";
+import { POST as postRazorpayOrder } from "@/app/api/payments/razorpay/order/route";
 import { GET as getSearch } from "@/app/api/search/route";
+import { GET as getWorkforce } from "@/app/api/workforce/route";
 import {
   GET as getApplications,
   PATCH as patchApplications,
   POST as postApplications,
 } from "@/app/api/applications/route";
+import {
+  createAssignment,
+  createInterview,
+  createInvoice,
+  createJob,
+  createJobApplication,
+  createLeaveRequest,
+  createPayrollRun,
+  recordAttendanceEntry,
+} from "@/modules/platform/store";
 
 function resetAuthGlobals() {
   const g = globalThis as typeof globalThis & {
@@ -793,5 +811,379 @@ describe("session-auth & API security enforcement", () => {
     if (!boot.ok) return;
     expect(boot.user.role).toBe("admin");
     expect(boot.token).toBe("sb_jwt_admin");
+  });
+
+  it("Critical Problem #2: isolates identically named employer organizations strictly by organizationId and membership", async () => {
+    // Two unrelated employers register with the exact same company display name
+    const regOne = await registerPublicAccount({
+      email: "hr@apex-kolkata.example.org",
+      fullName: "Apex One HR",
+      password: "ApexPassword#1",
+      accountType: "employer",
+      organizationName: "Apex Precision Pvt Ltd",
+    });
+    const regTwo = await registerPublicAccount({
+      email: "hr@apex-pune.example.org",
+      fullName: "Apex Two HR",
+      password: "ApexPassword#2",
+      accountType: "employer",
+      organizationName: "Apex Precision Pvt Ltd",
+    });
+    expect(regOne.ok && regTwo.ok).toBe(true);
+    if (
+      !regOne.ok ||
+      !regTwo.ok ||
+      !regOne.otpForMailerOnly ||
+      !regTwo.otpForMailerOnly
+    ) {
+      return;
+    }
+
+    expect(regOne.user.organizationId).toMatch(/^org-/);
+    expect(regTwo.user.organizationId).toMatch(/^org-/);
+    expect(regOne.user.organizationId).not.toBe(regTwo.user.organizationId);
+
+    const v1 = await verifyUserEmailCode(regOne.user.id, regOne.otpForMailerOnly);
+    const v2 = await verifyUserEmailCode(regTwo.user.id, regTwo.otpForMailerOnly);
+    expect(v1.ok && v2.ok).toBe(true);
+
+    const activeOne = await updateRegisteredAccountStatus(regOne.user.id, "active");
+    const activeTwo = await updateRegisteredAccountStatus(regTwo.user.id, "active");
+    expect(activeOne?.accountStatus).toBe("active");
+    expect(activeTwo?.accountStatus).toBe("active");
+
+    const loginOne = await loginWithCredentials({
+      email: "hr@apex-kolkata.example.org",
+      password: "ApexPassword#1",
+      clientIpKey: "test-apex-1",
+    });
+    const loginTwo = await loginWithCredentials({
+      email: "hr@apex-pune.example.org",
+      password: "ApexPassword#2",
+      clientIpKey: "test-apex-2",
+    });
+    expect(loginOne.ok && loginTwo.ok).toBe(true);
+    if (!loginOne.ok || !loginTwo.ok || !loginOne.token || !loginTwo.token) return;
+
+    const org1Id = loginOne.user.organizationId;
+    const org2Id = loginTwo.user.organizationId;
+    const headersOne = { Authorization: `Bearer ${loginOne.token}` };
+    const headersTwo = { Authorization: `Bearer ${loginTwo.token}` };
+
+    // Both submit requirements via API under the same company name
+    const req1Res = await postEmployerRequirements(
+      new NextRequest("http://localhost:3000/api/employer-requirements", {
+        method: "POST",
+        headers: { ...headersOne, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organizationName: "Apex Precision Pvt Ltd",
+          contactName: "Apex One HR",
+          contactEmail: "hr@apex-kolkata.example.org",
+          contactPhone: "+91 98300 10001",
+          roleTitle: "Kolkata CNC Lead",
+          workMode: "On-site",
+          headcount: 2,
+          locationCity: "Kolkata",
+          consentAccepted: true,
+        }),
+      }),
+    );
+    const req2Res = await postEmployerRequirements(
+      new NextRequest("http://localhost:3000/api/employer-requirements", {
+        method: "POST",
+        headers: { ...headersTwo, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organizationName: "Apex Precision Pvt Ltd",
+          contactName: "Apex Two HR",
+          contactEmail: "hr@apex-pune.example.org",
+          contactPhone: "+91 98300 20002",
+          roleTitle: "Pune Quality Director",
+          workMode: "On-site",
+          headcount: 1,
+          locationCity: "Pune",
+          consentAccepted: true,
+        }),
+      }),
+    );
+    expect(req1Res.status).toBe(201);
+    expect(req2Res.status).toBe(201);
+
+    // Seed tenant-scoped jobs, shortlisted applications, interviews, workforce, payroll, invoices, docs
+    const job1 = createJob({
+      title: "ApexOne Secret Tooling Engineer",
+      organizationId: org1Id,
+      employerDisplay: "Apex Precision Pvt Ltd",
+      city: "Kolkata",
+      workMode: "On-site",
+      summary: "Precision tooling engineer for Apex One.",
+    });
+    const job2 = createJob({
+      title: "ApexTwo Confidential Plant Auditor",
+      organizationId: org2Id,
+      employerDisplay: "Apex Precision Pvt Ltd",
+      city: "Pune",
+      workMode: "On-site",
+      summary: "Confidential plant auditor for Apex Two.",
+    });
+    expect(job1.ok && job2.ok).toBe(true);
+    if (!job1.ok || !job2.ok) return;
+
+    const app1 = createJobApplication({
+      jobId: job1.record.id,
+      candidateName: "TenantOne Candidate",
+      candidateEmail: "cand.one@example.org",
+      candidatePhone: "+91 98300 31001",
+      currentLocation: "Kolkata",
+      cvSummary: "Experienced tooling specialist.",
+      consentAccepted: true,
+    });
+    const app2 = createJobApplication({
+      jobId: job2.record.id,
+      candidateName: "TenantTwo Candidate",
+      candidateEmail: "cand.two@example.org",
+      candidatePhone: "+91 98300 32002",
+      currentLocation: "Pune",
+      cvSummary: "Experienced plant auditor.",
+      consentAccepted: true,
+    });
+    expect(app1.ok && app2.ok).toBe(true);
+    if (!app1.ok || !app2.ok) return;
+
+    createInterview({
+      applicationId: app1.record.id,
+      scheduledAt: "2026-12-20T10:00",
+      mode: "Video Call",
+      locationOrLink: "Room 1",
+      interviewer: "Apex One Lead",
+    });
+    createInterview({
+      applicationId: app2.record.id,
+      scheduledAt: "2026-12-20T11:00",
+      mode: "Video Call",
+      locationOrLink: "Room 2",
+      interviewer: "Apex Two Lead",
+    });
+
+    const asg1 = createAssignment({
+      workerName: "WorkerOne Das",
+      organizationId: org1Id,
+      clientOrganization: "Apex Precision Pvt Ltd",
+      roleTitle: "Shift Supervisor",
+      worksiteCity: "Kolkata",
+      employerOfRecordNote: "Contractual EOR scope under Apex One MSA.",
+      monthlyGrossInr: 30000,
+    });
+    const asg2 = createAssignment({
+      workerName: "WorkerTwo Kulkarni",
+      organizationId: org2Id,
+      clientOrganization: "Apex Precision Pvt Ltd",
+      roleTitle: "Plant Inspector",
+      worksiteCity: "Pune",
+      employerOfRecordNote: "Contractual EOR scope under Apex Two MSA.",
+      monthlyGrossInr: 32000,
+    });
+    expect(asg1.ok && asg2.ok).toBe(true);
+    if (!asg1.ok || !asg2.ok) return;
+
+    recordAttendanceEntry({
+      assignmentId: asg1.record.id,
+      workDate: "2026-12-10",
+      status: "Present",
+      source: "Staff Entry",
+    });
+    recordAttendanceEntry({
+      assignmentId: asg2.record.id,
+      workDate: "2026-12-10",
+      status: "Present",
+      source: "Staff Entry",
+    });
+    createLeaveRequest({
+      assignmentId: asg1.record.id,
+      requesterEmail: "worker1@example.org",
+      leaveType: "Casual Leave",
+      startDate: "2026-12-24",
+      endDate: "2026-12-24",
+      daysRequested: 1,
+      reasonSummary: "Personal leave for WorkerOne.",
+    });
+    createLeaveRequest({
+      assignmentId: asg2.record.id,
+      requesterEmail: "worker2@example.org",
+      leaveType: "Casual Leave",
+      startDate: "2026-12-25",
+      endDate: "2026-12-25",
+      daysRequested: 1,
+      reasonSummary: "Personal leave for WorkerTwo.",
+    });
+    createPayrollRun({
+      assignmentId: asg1.record.id,
+      periodLabel: "December 2026",
+      payableDays: 26,
+      presentDays: 26,
+      deductionsInr: 1000,
+    });
+    createPayrollRun({
+      assignmentId: asg2.record.id,
+      periodLabel: "December 2026",
+      payableDays: 26,
+      presentDays: 25,
+      deductionsInr: 1200,
+    });
+
+    const inv1 = createInvoice({
+      organizationId: org1Id,
+      clientOrganization: "Apex Precision Pvt Ltd",
+      serviceDescription: "Apex One Q4 Fee",
+      subtotalInr: 40000,
+    });
+    const inv2 = createInvoice({
+      organizationId: org2Id,
+      clientOrganization: "Apex Precision Pvt Ltd",
+      serviceDescription: "Apex Two Q4 Fee",
+      subtotalInr: 45000,
+    });
+    expect(inv1.ok && inv2.ok).toBe(true);
+    if (!inv1.ok || !inv2.ok) return;
+
+    const doc1Upload = await postDocuments(
+      new NextRequest("http://localhost:3000/api/documents", {
+        method: "POST",
+        headers: { ...headersOne, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: "apex-one-msa.pdf",
+          mimeType: "application/pdf",
+          contentBase64: Buffer.from("%PDF-1.4\n%ApexOne\n%%EOF").toString("base64"),
+          category: "compliance_contract",
+        }),
+      }),
+    );
+    const doc2Upload = await postDocuments(
+      new NextRequest("http://localhost:3000/api/documents", {
+        method: "POST",
+        headers: { ...headersTwo, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: "apex-two-msa.pdf",
+          mimeType: "application/pdf",
+          contentBase64: Buffer.from("%PDF-1.4\n%ApexTwo\n%%EOF").toString("base64"),
+          category: "compliance_contract",
+        }),
+      }),
+    );
+    expect(doc1Upload.status).toBe(201);
+    expect(doc2Upload.status).toBe(201);
+    const doc2Id = ((await doc2Upload.json()) as { document: { id: string } }).document.id;
+
+    // Verify all API reads for Employer 1 never leak Employer 2 records
+    const [
+      orgs1Res,
+      reqs1Res,
+      apps1Res,
+      ints1Res,
+      wf1Res,
+      att1Res,
+      inv1Res,
+      docs1Res,
+      ntf1Res,
+      search1Res,
+    ] = await Promise.all([
+      getOrganizations(new NextRequest("http://localhost:3000/api/organizations", { headers: headersOne })),
+      getEmployerRequirements(new NextRequest("http://localhost:3000/api/employer-requirements", { headers: headersOne })),
+      getApplications(new NextRequest("http://localhost:3000/api/applications", { headers: headersOne })),
+      getInterviews(new NextRequest("http://localhost:3000/api/interviews", { headers: headersOne })),
+      getWorkforce(new NextRequest("http://localhost:3000/api/workforce", { headers: headersOne })),
+      getAttendance(new NextRequest("http://localhost:3000/api/attendance", { headers: headersOne })),
+      getInvoices(new NextRequest("http://localhost:3000/api/invoices", { headers: headersOne })),
+      getDocuments(new NextRequest("http://localhost:3000/api/documents", { headers: headersOne })),
+      getNotifications(new NextRequest("http://localhost:3000/api/notifications", { headers: headersOne })),
+      getSearch(new NextRequest("http://localhost:3000/api/search?q=Apex", { headers: headersOne })),
+    ]);
+
+    const orgs1 = (await orgs1Res.json()) as { organizations: Array<{ id: string }> };
+    expect(orgs1.organizations.map((o) => o.id)).toEqual([org1Id]);
+
+    const reqs1 = (await reqs1Res.json()) as { requirements: Array<{ organizationId?: string; roleTitle: string }> };
+    expect(reqs1.requirements.every((r) => r.organizationId === org1Id)).toBe(true);
+    expect(reqs1.requirements.some((r) => r.roleTitle === "Kolkata CNC Lead")).toBe(true);
+    expect(reqs1.requirements.some((r) => r.roleTitle === "Pune Quality Director")).toBe(false);
+
+    const apps1 = (await apps1Res.json()) as { applications: Array<{ organizationId?: string; candidateName: string }> };
+    expect(apps1.applications.every((a) => a.organizationId === org1Id)).toBe(true);
+    expect(apps1.applications.some((a) => a.candidateName === "TenantTwo Candidate")).toBe(false);
+
+    const ints1 = (await ints1Res.json()) as { interviews: Array<{ organizationId?: string; candidateName: string }> };
+    expect(ints1.interviews.every((i) => i.organizationId === org1Id)).toBe(true);
+    expect(ints1.interviews.some((i) => i.candidateName === "TenantTwo Candidate")).toBe(false);
+
+    const wf1 = (await wf1Res.json()) as {
+      assignments: Array<{ organizationId?: string; workerName: string }>;
+      payrollRuns: Array<{ organizationId?: string; workerName: string }>;
+    };
+    expect(wf1.assignments.every((a) => a.organizationId === org1Id)).toBe(true);
+    expect(wf1.assignments.some((a) => a.workerName === "WorkerTwo Kulkarni")).toBe(false);
+    expect(wf1.payrollRuns.every((p) => p.organizationId === org1Id)).toBe(true);
+    expect(wf1.payrollRuns.some((p) => p.workerName === "WorkerTwo Kulkarni")).toBe(false);
+
+    const att1 = (await att1Res.json()) as {
+      attendanceRecords: Array<{ organizationId?: string; workerName: string }>;
+      leaveRequests: Array<{ organizationId?: string; workerName: string }>;
+    };
+    expect(att1.attendanceRecords.every((a) => a.organizationId === org1Id)).toBe(true);
+    expect(att1.attendanceRecords.some((a) => a.workerName === "WorkerTwo Kulkarni")).toBe(false);
+    expect(att1.leaveRequests.every((l) => l.organizationId === org1Id)).toBe(true);
+    expect(att1.leaveRequests.some((l) => l.workerName === "WorkerTwo Kulkarni")).toBe(false);
+
+    const invoices1 = (await inv1Res.json()) as { invoices: Array<{ id: string; organizationId?: string }> };
+    expect(invoices1.invoices.map((i) => i.id)).toEqual([inv1.record.id]);
+
+    const docs1 = (await docs1Res.json()) as { documents: Array<{ id: string; fileName: string }> };
+    expect(docs1.documents.some((d) => d.fileName === "apex-one-msa.pdf")).toBe(true);
+    expect(docs1.documents.some((d) => d.fileName === "apex-two-msa.pdf")).toBe(false);
+
+    const signedCrossAttempt = await getDocuments(
+      new NextRequest(`http://localhost:3000/api/documents?signedId=${encodeURIComponent(doc2Id)}`, {
+        headers: headersOne,
+      }),
+    );
+    expect(signedCrossAttempt.status).toBe(404);
+
+    const ntf1 = (await ntf1Res.json()) as { notifications: Array<{ relatedRef: string }> };
+    expect(ntf1.notifications.some((n) => n.relatedRef === inv1.record.invoiceNumber)).toBe(true);
+    expect(ntf1.notifications.some((n) => n.relatedRef === inv2.record.invoiceNumber)).toBe(false);
+
+    const search1 = (await search1Res.json()) as { results: Array<{ subtitle: string; title: string }> };
+    expect(search1.results.some((r) => r.title.includes("Pune Quality Director"))).toBe(false);
+    expect(search1.results.some((r) => r.subtitle.includes(inv2.record.invoiceNumber))).toBe(false);
+
+    // Employer 1 cannot initiate Razorpay checkout for Employer 2's invoice (403)
+    const crossCheckout = await postRazorpayOrder(
+      new NextRequest("http://localhost:3000/api/payments/razorpay/order", {
+        method: "POST",
+        headers: { ...headersOne, "Content-Type": "application/json" },
+        body: JSON.stringify({ invoiceId: inv2.record.id }),
+      }),
+    );
+    expect(crossCheckout.status).toBe(403);
+
+    // Removing/suspending Employer 1's org membership revokes tenant access immediately
+    await assignUserOrganizationMembership({
+      userId: loginOne.user.id,
+      organizationId: org1Id,
+      memberRole: "employer_admin",
+      status: "suspended",
+    });
+
+    const revokedInvoices = await getInvoices(
+      new NextRequest("http://localhost:3000/api/invoices", { headers: headersOne }),
+    );
+    expect(((await revokedInvoices.json()) as { invoices: unknown[] }).invoices).toHaveLength(0);
+
+    const revokedCheckout = await postRazorpayOrder(
+      new NextRequest("http://localhost:3000/api/payments/razorpay/order", {
+        method: "POST",
+        headers: { ...headersOne, "Content-Type": "application/json" },
+        body: JSON.stringify({ invoiceId: inv1.record.id }),
+      }),
+    );
+    expect(revokedCheckout.status).toBe(403);
   });
 });

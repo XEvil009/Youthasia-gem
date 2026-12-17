@@ -1,5 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  resolveRequestSession,
+  type SessionPayload,
+} from "@/lib/auth/session-auth";
 import {
   databaseErrorResponse,
   hydrateDomainsFromPostgres,
@@ -11,11 +17,15 @@ import {
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
+  hasEmployerOrganizationAccess,
   listEmployerRequirements,
   restoreWorkspaceSnapshot,
   updateEmployerRequirementStatus,
 } from "@/modules/platform/store";
-import type { RequirementReviewStatus } from "@/modules/platform/types";
+import type {
+  RequirementReviewStatus,
+  SearchSessionScope,
+} from "@/modules/platform/types";
 
 const ALLOWED_STATUSES: readonly RequirementReviewStatus[] = [
   "Pending Review",
@@ -23,13 +33,30 @@ const ALLOWED_STATUSES: readonly RequirementReviewStatus[] = [
   "Approved",
 ];
 
+function toSessionScope(session: SessionPayload): SearchSessionScope {
+  return {
+    userId: session.sub,
+    email: session.email,
+    role: session.role,
+    accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
+    organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
+  };
+}
+
 export async function GET(request: NextRequest) {
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
   try {
-    await hydrateDomainsFromPostgres(["requirements"]);
+    await hydrateDomainsFromPostgres(
+      session.role === "employer"
+        ? ["requirements", "organizations"]
+        : ["requirements"],
+    );
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -40,12 +67,20 @@ export async function GET(request: NextRequest) {
   }
 
   if (session.role === "employer") {
-    const org = session.organizationName.toLowerCase();
+    const scope = toSessionScope(session);
+    if (session.accountStatus === "active") {
+      return NextResponse.json({
+        requirements: allReqs.filter((req) =>
+          hasEmployerOrganizationAccess(scope, req.organizationId),
+        ),
+      });
+    }
     return NextResponse.json({
       requirements: allReqs.filter(
         (req) =>
-          req.contactEmail.toLowerCase() === session.email ||
-          (org.length > 0 && req.organizationName.toLowerCase() === org),
+          Boolean(session.organizationId) &&
+          req.organizationId === session.organizationId &&
+          req.contactEmail.toLowerCase() === session.email.toLowerCase(),
       ),
     });
   }
@@ -64,8 +99,38 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const session = await resolveRequestSession(request);
+  let organizationId: string;
+  let organizationName = body.organizationName;
+
+  if (
+    session &&
+    session.role === "employer" &&
+    session.emailVerified &&
+    session.accountStatus !== "suspended" &&
+    session.organizationId
+  ) {
+    organizationId = session.organizationId;
+    if (session.organizationName) {
+      organizationName = session.organizationName;
+    }
+  } else if (
+    session &&
+    hasAllowedRole(session, ["staff", "admin"]) &&
+    typeof body.organizationId === "string" &&
+    body.organizationId.trim()
+  ) {
+    organizationId = body.organizationId.trim();
+  } else {
+    organizationId = `org-intake-${randomUUID()}`;
+  }
+
   const snapshot = captureWorkspaceSnapshot(["requirements", "auditLogs"]);
-  const result = createEmployerRequirement(body);
+  const result = createEmployerRequirement({
+    ...body,
+    organizationId,
+    organizationName,
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }

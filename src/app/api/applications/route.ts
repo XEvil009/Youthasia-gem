@@ -4,6 +4,7 @@ import {
   isEmailRegistered,
   requireVerifiedSession,
   resolveRequestSession,
+  type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
   databaseErrorResponse,
@@ -22,11 +23,25 @@ import {
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
+  hasEmployerOrganizationAccess,
   listApplications,
   restoreWorkspaceSnapshot,
   updateApplicationStage,
 } from "@/modules/platform/store";
-import type { ApplicationStage } from "@/modules/platform/types";
+import type { ApplicationStage, SearchSessionScope } from "@/modules/platform/types";
+
+function toSessionScope(session: SessionPayload): SearchSessionScope {
+  return {
+    userId: session.sub,
+    email: session.email,
+    role: session.role,
+    accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
+    organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
+  };
+}
 
 const ALLOWED_STAGES: readonly ApplicationStage[] = [
   "Submitted",
@@ -42,7 +57,11 @@ export async function GET(request: NextRequest) {
   const { session } = auth;
 
   try {
-    await hydrateDomainsFromPostgres(["applications"]);
+    await hydrateDomainsFromPostgres(
+      session.role === "employer"
+        ? ["applications", "organizations"]
+        : ["applications"],
+    );
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -61,15 +80,12 @@ export async function GET(request: NextRequest) {
   }
 
   if (session.role === "employer") {
-    if (session.accountStatus !== "active" || !session.organizationName) {
-      return NextResponse.json({ applications: [] });
-    }
-    const org = session.organizationName.toLowerCase();
+    const scope = toSessionScope(session);
     return NextResponse.json({
       applications: allApplications.filter(
         (app) =>
           (app.stage === "Shortlisted" || app.stage === "Interview Scheduled") &&
-          app.employerDisplay.toLowerCase() === org,
+          hasEmployerOrganizationAccess(scope, app.organizationId),
       ),
     });
   }

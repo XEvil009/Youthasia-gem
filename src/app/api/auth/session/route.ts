@@ -34,10 +34,12 @@ export async function GET(request: NextRequest) {
         id: session.sub,
         email: session.email,
         fullName: session.fullName,
+        organizationId: session.organizationId,
         organizationName: session.organizationName,
         role: session.role,
         accountStatus: session.accountStatus,
         emailVerified: session.emailVerified,
+        ...(session.memberships ? { memberships: session.memberships } : {}),
       },
       systemStatus,
     });

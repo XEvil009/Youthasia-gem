@@ -48,10 +48,35 @@ export interface YcsIndustry {
   typicalRoles: readonly string[];
 }
 
+export type OrganizationStatus = "pending_review" | "active" | "suspended";
+export type OrganizationVerificationStatus = "pending" | "verified" | "rejected";
+export type OrganizationMembershipState = "pending" | "active" | "suspended" | "removed";
+
+export interface OrganizationRecord {
+  id: string;
+  displayName: string;
+  legalName: string;
+  status: OrganizationStatus;
+  verificationStatus: OrganizationVerificationStatus;
+  createdByUserId?: string;
+  createdAt: string;
+}
+
+export interface OrganizationMembershipRecord {
+  id: string;
+  organizationId: string;
+  userId: string;
+  memberRole: "employer_admin" | "employer_member";
+  status: OrganizationMembershipState;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface YcsJob {
   id: string;
   slug: string;
   title: string;
+  organizationId?: string;
   employerDisplay: string;
   industry: string;
   city: string;
@@ -132,6 +157,7 @@ export interface JobApplicationRecord {
   jobId: string;
   jobSlug: string;
   jobTitle: string;
+  organizationId?: string;
   employerDisplay: string;
   candidateName: string;
   candidateEmail: string;
@@ -151,6 +177,7 @@ export type RequirementReviewStatus = "Pending Review" | "Verified" | "Approved"
 export interface EmployerRequirementRecord {
   id: string;
   referenceCode: string;
+  organizationId?: string;
   organizationName: string;
   contactName: string;
   contactEmail: string;
@@ -176,6 +203,7 @@ export interface InterviewRecord {
   applicationId: string;
   candidateName: string;
   jobTitle: string;
+  organizationId?: string;
   employerDisplay: string;
   scheduledAt: string;
   mode: InterviewMode;
@@ -192,6 +220,7 @@ export interface StaffingAssignmentRecord {
   referenceCode: string;
   workerName: string;
   workerEmail?: string;
+  organizationId?: string;
   clientOrganization: string;
   roleTitle: string;
   worksiteCity: string;
@@ -208,6 +237,7 @@ export interface PayrollRecord {
   referenceCode: string;
   assignmentId: string;
   workerName: string;
+  organizationId?: string;
   clientOrganization: string;
   periodLabel: string;
   payableDays: number;
@@ -237,6 +267,7 @@ export interface AttendanceLedgerRecord {
   assignmentId: string;
   workerName: string;
   workerEmail?: string;
+  organizationId?: string;
   clientOrganization: string;
   periodLabel: string;
   workDate: string;
@@ -266,6 +297,7 @@ export interface LeaveRequestRecord {
   assignmentId: string;
   requesterEmail: string;
   workerName: string;
+  organizationId?: string;
   clientOrganization: string;
   leaveType: LeaveType;
   startDate: string;
@@ -294,6 +326,7 @@ export type InvoiceStatus = "Draft" | "Issued" | "Paid" | "Overdue";
 export interface InvoiceRecord {
   id: string;
   invoiceNumber: string;
+  organizationId?: string;
   clientOrganization: string;
   serviceDescription: string;
   subtotalInr: number;
@@ -421,7 +454,12 @@ export interface SearchSessionScope {
   role: "candidate" | "employer" | "staff" | "admin";
   accountStatus: "active" | "pending_verification" | "pending_review" | "suspended";
   emailVerified?: boolean;
+  organizationId?: string;
   organizationName: string;
+  organizationMemberships?: readonly {
+    organizationId: string;
+    status: OrganizationMembershipState;
+  }[];
 }
 
 export interface PortalSearchResult {
@@ -452,6 +490,7 @@ export interface InAppNotificationRecord {
   referenceCode: string;
   recipientEmail?: string;
   recipientRole?: "candidate" | "employer" | "staff" | "admin";
+  recipientOrgId?: string;
   recipientOrg?: string;
   category: NotificationCategory;
   priority: NotificationPriority;
@@ -522,6 +561,7 @@ export interface DocumentRecord {
   sizeBytes: number;
   category: DocumentCategory;
   ownerEmail: string;
+  organizationId?: string;
   organizationName: string;
   relatedRef: string;
   sha256Checksum: string;
@@ -535,6 +575,7 @@ export interface PaymentOrderRecord {
   id: string;
   invoiceId: string;
   invoiceNumber: string;
+  organizationId?: string;
   clientOrganization: string;
   razorpayOrderId: string;
   razorpayPaymentId?: string;

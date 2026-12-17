@@ -28,7 +28,9 @@ function toSessionScope(session: SessionPayload): SearchSessionScope {
     role: session.role,
     accountStatus: session.accountStatus,
     emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
     organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
   };
 }
 
@@ -43,7 +45,9 @@ export async function GET(request: NextRequest) {
     await hydrateDomainsFromPostgres(
       isPrivileged
         ? ["notifications", "notification_prefs", "outbox"]
-        : ["notifications", "notification_prefs"],
+        : session.role === "employer"
+          ? ["notifications", "notification_prefs", "organizations"]
+          : ["notifications", "notification_prefs"],
     );
   } catch (error) {
     return databaseErrorResponse(error);
@@ -103,7 +107,9 @@ export async function PATCH(request: NextRequest) {
     }
 
     try {
-      await hydrateDomainsFromPostgres(["notifications"]);
+      await hydrateDomainsFromPostgres(
+        session.role === "employer" ? ["notifications", "organizations"] : ["notifications"],
+      );
     } catch (error) {
       return databaseErrorResponse(error);
     }
@@ -133,7 +139,9 @@ export async function PATCH(request: NextRequest) {
 
   if (body.action === "mark_all_read") {
     try {
-      await hydrateDomainsFromPostgres(["notifications"]);
+      await hydrateDomainsFromPostgres(
+        session.role === "employer" ? ["notifications", "organizations"] : ["notifications"],
+      );
     } catch (error) {
       return databaseErrorResponse(error);
     }

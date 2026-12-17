@@ -9,10 +9,16 @@ import {
 } from "@/lib/auth/session-auth";
 import {
   databaseErrorResponse,
+  dbListOrganizations,
+  isDatabaseConfigured,
   isDatabasePersistenceError,
   syncAuditLogsToPostgres,
 } from "@/lib/database/ycs-repository";
-import { getLatestAuditLogs, recordAuditEvent } from "@/modules/platform/store";
+import {
+  getLatestAuditLogs,
+  listOrganizations,
+  recordAuditEvent,
+} from "@/modules/platform/store";
 
 const ALLOWED_ACCOUNT_STATES: readonly AccountVerificationState[] = [
   "active",
@@ -30,14 +36,16 @@ export async function GET(request: NextRequest) {
     });
     if (!auth.ok) return auth.response;
 
-    const [invites, accounts] = await Promise.all([
+    const [invites, accounts, dbOrgs] = await Promise.all([
       listStaffInvitations(),
       listRegisteredAccounts(),
+      isDatabaseConfigured().then((ok) => (ok ? dbListOrganizations() : undefined)),
     ]);
 
     return NextResponse.json({
       invites,
       accounts,
+      organizations: dbOrgs ?? listOrganizations(),
     });
   } catch (error) {
     if (isDatabasePersistenceError(error)) {
@@ -109,9 +117,13 @@ export async function PATCH(request: NextRequest) {
     if (!auth.ok) return auth.response;
     const session = auth.session;
 
-    let body: { userId?: unknown; accountStatus?: unknown };
+    let body: { userId?: unknown; accountStatus?: unknown; organizationId?: unknown };
     try {
-      body = (await request.json()) as { userId?: unknown; accountStatus?: unknown };
+      body = (await request.json()) as {
+        userId?: unknown;
+        accountStatus?: unknown;
+        organizationId?: unknown;
+      };
     } catch {
       return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
     }
@@ -121,6 +133,10 @@ export async function PATCH(request: NextRequest) {
       typeof body.accountStatus === "string"
         ? (body.accountStatus as AccountVerificationState)
         : null;
+    const organizationId =
+      typeof body.organizationId === "string" && body.organizationId.trim()
+        ? body.organizationId.trim()
+        : undefined;
 
     if (!userId || !accountStatus || !ALLOWED_ACCOUNT_STATES.includes(accountStatus)) {
       return NextResponse.json(
@@ -136,16 +152,23 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    const updated = await updateRegisteredAccountStatus(userId, accountStatus);
+    const updated = await updateRegisteredAccountStatus(
+      userId,
+      accountStatus,
+      organizationId,
+    );
     if (!updated) {
-      return NextResponse.json({ error: "Registered account not found." }, { status: 404 });
+      return NextResponse.json(
+        { error: "Registered account or target organization not found." },
+        { status: 404 },
+      );
     }
 
     recordAuditEvent(
       "admin",
       "ACCOUNT_STATUS_UPDATED",
       updated.id,
-      `Updated account ${updated.email} (${updated.role}) to ${updated.accountStatus}.`,
+      `Updated account ${updated.email} (${updated.role}${updated.organizationId ? `, ${updated.organizationId}` : ""}) to ${updated.accountStatus}.`,
     );
     await syncAuditLogsToPostgres(getLatestAuditLogs(1));
 

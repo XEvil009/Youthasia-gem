@@ -67,7 +67,9 @@ export async function POST(request: NextRequest) {
     typeof body.sourceRequirementId === "string" && body.sourceRequirementId.trim().length > 0;
 
   try {
-    await hydrateDomainsFromPostgres(hasReqId ? ["jobs", "requirements"] : ["jobs"]);
+    await hydrateDomainsFromPostgres(
+      hasReqId ? ["jobs", "requirements", "organizations"] : ["jobs", "organizations"],
+    );
   } catch (error) {
     return databaseErrorResponse(error);
   }

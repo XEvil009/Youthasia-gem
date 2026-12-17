@@ -13,8 +13,10 @@ import { createRazorpayGatewayOrder } from "@/lib/payments/razorpay";
 import {
   captureWorkspaceSnapshot,
   createPaymentOrderForInvoice,
+  getActiveEmployerOrganizationIds,
   getInvoiceById,
   getLatestAuditLogs,
+  hasEmployerOrganizationAccess,
   listScopedPaymentOrders,
   restoreWorkspaceSnapshot,
 } from "@/modules/platform/store";
@@ -27,7 +29,9 @@ function toSessionScope(session: SessionPayload): SearchSessionScope {
     role: session.role,
     accountStatus: session.accountStatus,
     emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
     organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
   };
 }
 
@@ -41,7 +45,11 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    await hydrateDomainsFromPostgres(["payment_orders"]);
+    await hydrateDomainsFromPostgres(
+      session.role === "employer"
+        ? ["payment_orders", "organizations"]
+        : ["payment_orders"],
+    );
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -56,12 +64,10 @@ export async function POST(request: NextRequest) {
   const { session } = auth;
 
   const isPrivileged = hasAllowedRole(session, ["staff", "admin"]);
-  const isActiveEmployer =
-    session.role === "employer" &&
-    session.accountStatus === "active" &&
-    session.organizationName.trim().length > 0;
+  const isActiveEmployerAccount =
+    session.role === "employer" && session.accountStatus === "active";
 
-  if (!isPrivileged && !isActiveEmployer) {
+  if (!isPrivileged && !isActiveEmployerAccount) {
     return NextResponse.json(
       {
         error:
@@ -84,9 +90,22 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    await hydrateDomainsFromPostgres(["invoices"]);
+    await hydrateDomainsFromPostgres(
+      isPrivileged ? ["invoices"] : ["invoices", "organizations"],
+    );
   } catch (error) {
     return databaseErrorResponse(error);
+  }
+
+  const scope = toSessionScope(session);
+  if (!isPrivileged && getActiveEmployerOrganizationIds(scope).size === 0) {
+    return NextResponse.json(
+      {
+        error:
+          "Only verified employer organizations or YCS finance staff may initiate invoice payments.",
+      },
+      { status: 403 },
+    );
   }
 
   const invoice = getInvoiceById(invoiceId);
@@ -94,19 +113,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
   }
 
-  if (!isPrivileged) {
-    if (
-      invoice.clientOrganization.trim().toLowerCase() !==
-      session.organizationName.trim().toLowerCase()
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "You may only initiate checkout for invoices belonging to your organization.",
-        },
-        { status: 403 },
-      );
-    }
+  if (!isPrivileged && !hasEmployerOrganizationAccess(scope, invoice.organizationId)) {
+    return NextResponse.json(
+      {
+        error:
+          "You may only initiate checkout for invoices belonging to your organization.",
+      },
+      { status: 403 },
+    );
   }
 
   if (invoice.status !== "Issued" && invoice.status !== "Overdue") {
