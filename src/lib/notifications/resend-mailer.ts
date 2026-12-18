@@ -1,6 +1,13 @@
 import "server-only";
 
-import { syncOutboxEventToPostgres } from "@/lib/database/ycs-repository";
+import {
+  dbGetNotificationPreferencesForEmail,
+  dbUpdateOutboxStatusByTargetRef,
+} from "@/lib/database/scoped-queries";
+import {
+  isDatabaseConfigured,
+  syncOutboxEventToPostgres,
+} from "@/lib/database/ycs-repository";
 import {
   appendEmailOutboxEvent,
   getNotificationPreferences,
@@ -68,6 +75,8 @@ export type TransactionalEmailTemplate =
       invoiceNumber: string;
       totalInr: number;
       dueDate: string;
+      gstRatePct?: number;
+      taxRegime?: "INTRA_STATE" | "INTER_STATE";
     }
   | {
       kind: "invoice_paid";
@@ -328,9 +337,12 @@ export function renderTransactionalEmail(
     }
     case "invoice_issued": {
       const formatted = `INR ${template.totalInr.toLocaleString("en-IN")}`;
+      const rateLabel = template.gstRatePct ?? 18;
+      const regimeText =
+        template.taxRegime === "INTER_STATE" ? "IGST" : "CGST+SGST";
       subject = `YCS GST Tax Invoice Issued — ${template.invoiceNumber}`;
       headline = `Billing Desk — ${template.organizationName},`;
-      bodyLine = `Tax invoice ${template.invoiceNumber} for ${formatted} (incl. 18% GST) has been issued.`;
+      bodyLine = `Tax invoice ${template.invoiceNumber} for ${formatted} (incl. ${rateLabel}% GST · ${regimeText}) has been issued.`;
       detailLine = `Due Date: ${template.dueDate}. Complete payment inside the YCS Employer Portal.`;
       break;
     }
@@ -394,9 +406,14 @@ export async function dispatchTransactionalEmail(input: {
   let emailDeliveryStatus: EmailDeliveryStatus = "QUEUED_FALLBACK";
   let providerMessageId: string | undefined;
 
+  const dbActive = await isDatabaseConfigured();
+  const resolvedPrefs = dbActive
+    ? (await dbGetNotificationPreferencesForEmail(cleanEmail)).preferences
+    : getNotificationPreferences(cleanEmail);
+
   const preferenceOptedOut =
     input.respectPreference === true &&
-    !isEmailCategoryEnabled(getNotificationPreferences(cleanEmail), input.category);
+    !isEmailCategoryEnabled(resolvedPrefs, input.category);
 
   if (preferenceOptedOut) {
     emailDeliveryStatus = "NOT_APPLICABLE";
@@ -445,17 +462,35 @@ export async function dispatchTransactionalEmail(input: {
   }
 
   let outboxEvent: OutboxEventRecord | null = null;
+  let updatedDirectlyInPostgres = false;
   if (input.updateExistingOutboxByTargetRef) {
-    outboxEvent = updateOutboxEmailStatus({
-      targetRef: input.targetRef,
-      emailDeliveryStatus,
-      ...(emailDeliveryStatus === "SENT_RESEND"
-        ? { deliveryStatus: "SENT_RESEND" }
-        : emailDeliveryStatus === "FAILED_RETRY"
-          ? { deliveryStatus: "FAILED_RETRY" }
-          : {}),
-      ...(providerMessageId ? { providerMessageId } : {}),
-    });
+    const nextDeliveryStatus =
+      emailDeliveryStatus === "NOT_APPLICABLE"
+        ? "DELIVERED_IN_APP"
+        : emailDeliveryStatus;
+
+    if (dbActive) {
+      outboxEvent = await dbUpdateOutboxStatusByTargetRef({
+        targetRef: input.targetRef,
+        emailDeliveryStatus,
+        deliveryStatus: nextDeliveryStatus,
+        ...(providerMessageId ? { providerMessageId } : {}),
+      });
+      if (outboxEvent) {
+        updatedDirectlyInPostgres = true;
+      }
+    } else {
+      outboxEvent = updateOutboxEmailStatus({
+        targetRef: input.targetRef,
+        emailDeliveryStatus,
+        ...(emailDeliveryStatus === "SENT_RESEND"
+          ? { deliveryStatus: "SENT_RESEND" }
+          : emailDeliveryStatus === "FAILED_RETRY"
+            ? { deliveryStatus: "FAILED_RETRY" }
+            : {}),
+        ...(providerMessageId ? { providerMessageId } : {}),
+      });
+    }
   }
 
   if (!outboxEvent) {
@@ -472,7 +507,9 @@ export async function dispatchTransactionalEmail(input: {
     });
   }
 
-  await syncOutboxEventToPostgres(outboxEvent);
+  if (!updatedDirectlyInPostgres) {
+    await syncOutboxEventToPostgres(outboxEvent);
+  }
 
   return {
     emailDeliveryStatus,

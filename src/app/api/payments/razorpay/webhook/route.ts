@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isProductionStrictMode } from "@/lib/config/production-guard";
 import {
   databaseErrorResponse,
   isDatabaseConfigured,
@@ -8,7 +9,6 @@ import {
 import { dispatchTransactionalEmail } from "@/lib/notifications/resend-mailer";
 import { verifyRazorpayWebhookSignature } from "@/lib/payments/razorpay";
 import {
-  hydrateWorkspaceSnapshot,
   listEmployerRequirements,
   reconcileRazorpayWebhook,
 } from "@/modules/platform/store";
@@ -149,6 +149,16 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (isProductionStrictMode()) {
+    return NextResponse.json(
+      {
+        error: "Database persistence is required for Razorpay webhook reconciliation.",
+        retryable: true,
+      },
+      { status: 503 },
+    );
+  }
+
   // Offline / preview mode fallback (no Postgres configured)
   const result = reconcileRazorpayWebhook({
     eventType,
@@ -163,7 +173,6 @@ export async function POST(request: NextRequest) {
   }
 
   if (result.paymentOrder && result.invoice) {
-    hydrateWorkspaceSnapshot({});
     if (!result.idempotentDuplicate && result.invoice.status === "Paid") {
       const orgContact = result.invoice.organizationId
         ? listEmployerRequirements().find(

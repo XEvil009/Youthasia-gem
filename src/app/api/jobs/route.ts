@@ -5,14 +5,19 @@ import {
   resolveRequestSession,
 } from "@/lib/auth/session-auth";
 import {
+  dbFindOrganizationById,
+  dbGetJobById,
+  dbGetRequirementById,
+  dbListJobs,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
   captureWorkspaceSnapshot,
   createJob,
-  getEmployerRequirementById,
   getLatestAuditLogs,
   listJobs,
   restoreWorkspaceSnapshot,
@@ -28,20 +33,25 @@ const ALLOWED_JOB_STATUSES: readonly JobPublicationStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
+  const session = await resolveRequestSession(request);
+  const canViewAll = Boolean(
+    session &&
+      session.emailVerified &&
+      session.accountStatus === "active" &&
+      hasAllowedRole(session, ["staff", "admin"]),
+  );
+
   try {
-    await hydrateDomainsFromPostgres(["jobs"]);
+    const dbRes = await dbListJobs({ includeUnpublished: canViewAll });
+    if (dbRes.configured) {
+      return NextResponse.json({ jobs: dbRes.jobs });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
-  const session = await resolveRequestSession(request);
   const allJobs = listJobs();
-  if (
-    session &&
-    session.emailVerified &&
-    session.accountStatus === "active" &&
-    hasAllowedRole(session, ["staff", "admin"])
-  ) {
+  if (canViewAll) {
     return NextResponse.json({ jobs: allJobs });
   }
   return NextResponse.json({
@@ -63,31 +73,62 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
-  const hasReqId =
-    typeof body.sourceRequirementId === "string" && body.sourceRequirementId.trim().length > 0;
+  const reqId =
+    typeof body.sourceRequirementId === "string" && body.sourceRequirementId.trim()
+      ? body.sourceRequirementId.trim()
+      : "";
+  const orgIdInput =
+    typeof body.organizationId === "string" && body.organizationId.trim()
+      ? body.organizationId.trim()
+      : "";
+
+  let dbConfigured = false;
+  let sourceRequirementOverride:
+    | Awaited<ReturnType<typeof dbGetRequirementById>>["requirement"]
+    | undefined;
+  let organizationOverride:
+    | Awaited<ReturnType<typeof dbFindOrganizationById>>["organization"]
+    | undefined;
+  let existingSlugsOverride: string[] | undefined;
 
   try {
-    await hydrateDomainsFromPostgres(
-      hasReqId ? ["jobs", "requirements", "organizations"] : ["jobs", "organizations"],
-    );
+    dbConfigured = await isDatabaseConfigured();
+    if (dbConfigured) {
+      const [jobsRes, reqRes] = await Promise.all([
+        dbListJobs({ includeUnpublished: true }),
+        reqId ? dbGetRequirementById(reqId) : Promise.resolve({ configured: true, requirement: null }),
+      ]);
+      existingSlugsOverride = jobsRes.jobs.map((j) => j.slug);
+      sourceRequirementOverride = reqRes.requirement;
+      const targetOrgId = orgIdInput || sourceRequirementOverride?.organizationId || "";
+      if (targetOrgId) {
+        organizationOverride = (await dbFindOrganizationById(targetOrgId)).organization;
+      }
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
   const snapshot = captureWorkspaceSnapshot(["jobs", "requirements", "auditLogs"]);
-  const result = createJob(body);
+  const result = createJob({
+    ...body,
+    ...(dbConfigured
+      ? {
+          sourceRequirementOverride: sourceRequirementOverride ?? null,
+          organizationOverride: organizationOverride ?? null,
+          existingSlugsOverride,
+          skipStoreInsert: true,
+        }
+      : {}),
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  const linkedRequirement = hasReqId
-    ? getEmployerRequirementById(String(body.sourceRequirementId))
-    : null;
-
   try {
     await syncMutationBundleToPostgres({
       job: result.record,
-      requirement: linkedRequirement,
+      requirement: result.updatedRequirement ?? null,
       auditLogs: getLatestAuditLogs(1),
     });
   } catch (error) {
@@ -123,14 +164,17 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let targetOverride: Awaited<ReturnType<typeof dbGetJobById>>["job"] | undefined;
   try {
-    await hydrateDomainsFromPostgres(["jobs"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetJobById(id)).job;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
   const snapshot = captureWorkspaceSnapshot(["jobs", "auditLogs"]);
-  const updated = updateJobStatus(id, status);
+  const updated = updateJobStatus(id, status, targetOverride);
   if (!updated) {
     return NextResponse.json({ error: "Vacancy not found." }, { status: 404 });
   }

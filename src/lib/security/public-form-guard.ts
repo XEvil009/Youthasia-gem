@@ -9,6 +9,10 @@ import {
 } from "node:crypto";
 import type { NextRequest } from "next/server";
 import {
+  isProductionStrictMode,
+  ProductionConfigurationError,
+} from "@/lib/config/production-guard";
+import {
   dbCheckRateLimit,
   dbRecordRateLimitFailure,
 } from "@/lib/database/ycs-repository";
@@ -48,8 +52,20 @@ const globalForPublicGuard = globalThis as typeof globalThis & {
 };
 
 function getGuardSecret(): Buffer {
-  const envSecret = process.env.YCS_SESSION_SECRET?.trim();
-  if (envSecret && envSecret.length >= 16) {
+  const envSecret = process.env.YCS_SESSION_SECRET?.trim() ?? "";
+  if (isProductionStrictMode()) {
+    if (!envSecret) {
+      throw new ProductionConfigurationError(["YCS_SESSION_SECRET"], []);
+    }
+    if (envSecret.length < 32) {
+      throw new ProductionConfigurationError(
+        [],
+        ["YCS_SESSION_SECRET must be at least 32 characters in production."],
+      );
+    }
+    return Buffer.from(`pubguard:${envSecret}`, "utf8");
+  }
+  if (envSecret.length >= 16) {
     return Buffer.from(`pubguard:${envSecret}`, "utf8");
   }
   if (!globalForPublicGuard.__ycsPublicGuardSecret) {
@@ -184,6 +200,12 @@ export function getPublicCaptchaConfig(): {
   const secretKey = process.env.TURNSTILE_SECRET_KEY?.trim();
   if (siteKey && secretKey) {
     return { mode: "turnstile", siteKey };
+  }
+  if (isProductionStrictMode()) {
+    const missing: string[] = [];
+    if (!siteKey) missing.push("NEXT_PUBLIC_TURNSTILE_SITE_KEY");
+    if (!secretKey) missing.push("TURNSTILE_SECRET_KEY");
+    throw new ProductionConfigurationError(missing, []);
   }
   const challenge = createSignedHumanChallenge();
   return {
@@ -368,8 +390,17 @@ export async function guardPublicFormSubmission(input: {
   sessionVerified?: boolean;
 }): Promise<
   | { ok: true }
-  | { ok: false; status: 400 | 429; error: string; retryAfterSeconds?: number }
+  | { ok: false; status: 400 | 429 | 503; error: string; retryAfterSeconds?: number }
 > {
+  if (isProductionStrictMode() && !isTurnstileConfigured()) {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        "Submission verification is unavailable due to incomplete server security configuration.",
+    };
+  }
+
   // 1. Honeypot rejection (silent bot trap)
   const trapA =
     typeof input.body.websiteUrl === "string" ? input.body.websiteUrl.trim() : "";

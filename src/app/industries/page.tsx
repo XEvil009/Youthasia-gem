@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { ArrowRightIcon } from "@/components/icons";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
+import { dbListJobs } from "@/lib/database/scoped-queries";
 import { YCS_INDUSTRIES } from "@/modules/platform/data";
 import { listJobs } from "@/modules/platform/store";
 
@@ -17,8 +17,10 @@ export const metadata: Metadata = {
 };
 
 export default async function IndustriesPage() {
-  await hydrateDomainsFromPostgres(["jobs"]);
-  const publishedJobs = listJobs().filter((job) => job.status === "Published");
+  const dbRes = await dbListJobs({ includeUnpublished: false });
+  const publishedJobs = dbRes.configured
+    ? dbRes.jobs
+    : listJobs().filter((job) => job.status === "Published");
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--ycs-color-ivory)]">

@@ -4,10 +4,8 @@ import {
   requireVerifiedSession,
   type SessionPayload,
 } from "@/lib/auth/session-auth";
-import {
-  databaseErrorResponse,
-  hydrateDomainsFromPostgres,
-} from "@/lib/database/ycs-repository";
+import { dbListScopedOrganizations } from "@/lib/database/scoped-queries";
+import { databaseErrorResponse } from "@/lib/database/ycs-repository";
 import {
   hasEmployerOrganizationAccess,
   listOrganizations,
@@ -36,8 +34,13 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Forbidden." }, { status: 403 });
   }
 
+  const scope = toSessionScope(session);
+
   try {
-    await hydrateDomainsFromPostgres(["organizations"]);
+    const dbRes = await dbListScopedOrganizations(scope);
+    if (dbRes.configured) {
+      return NextResponse.json({ organizations: dbRes.organizations });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -47,7 +50,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ organizations: allOrganizations });
   }
 
-  const scope = toSessionScope(session);
   return NextResponse.json({
     organizations: allOrganizations.filter((org) =>
       hasEmployerOrganizationAccess(scope, org.id),

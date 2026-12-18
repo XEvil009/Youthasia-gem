@@ -5,8 +5,12 @@ import {
   resolveRequestSession,
 } from "@/lib/auth/session-auth";
 import {
+  dbGetBlogArticleById,
+  dbListBlogArticles,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
@@ -27,18 +31,21 @@ const ALLOWED_BLOG_STATUSES: readonly BlogArticleStatus[] = [
 ];
 
 export async function GET(request: NextRequest) {
-  try {
-    await hydrateDomainsFromPostgres(["blog"]);
-  } catch (error) {
-    return databaseErrorResponse(error);
-  }
-
   const session = await resolveRequestSession(request);
   const canViewAll =
     session !== null &&
     session.emailVerified &&
     session.accountStatus === "active" &&
     hasAllowedRole(session, ["staff", "admin"]);
+
+  try {
+    const dbRes = await dbListBlogArticles({ includeUnpublished: canViewAll });
+    if (dbRes.configured) {
+      return NextResponse.json({ articles: dbRes.articles });
+    }
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
 
   return NextResponse.json({
     articles: listBlogArticles({ includeUnpublished: canViewAll }),
@@ -60,8 +67,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  let dbConfigured = false;
+  let existingSlugsOverride: string[] | undefined;
   try {
-    await hydrateDomainsFromPostgres(["blog"]);
+    dbConfigured = await isDatabaseConfigured();
+    if (dbConfigured) {
+      const dbRes = await dbListBlogArticles({ includeUnpublished: true });
+      existingSlugsOverride = dbRes.articles.map((a) => a.slug);
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -73,6 +86,9 @@ export async function POST(request: NextRequest) {
       typeof body.authorName === "string" && body.authorName.trim()
         ? body.authorName
         : session.fullName,
+    ...(dbConfigured
+      ? { existingSlugsOverride, skipStoreInsert: true }
+      : {}),
   });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
@@ -117,8 +133,13 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let targetOverride:
+    | Awaited<ReturnType<typeof dbGetBlogArticleById>>["article"]
+    | undefined;
   try {
-    await hydrateDomainsFromPostgres(["blog"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetBlogArticleById(id)).article;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -128,6 +149,7 @@ export async function PATCH(request: NextRequest) {
     id,
     status,
     session.role === "admin" ? "Admin Editor" : "Staff Editor",
+    targetOverride,
   );
   if (!updated) {
     return NextResponse.json({ error: "Article not found." }, { status: 404 });

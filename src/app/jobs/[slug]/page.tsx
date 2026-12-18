@@ -6,12 +6,22 @@ import { JobSingleLocationMap } from "@/components/maps/job-single-location-map"
 import { JsonLd } from "@/components/seo/json-ld";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
+import { dbGetPublishedJobBySlug } from "@/lib/database/scoped-queries";
 import { buildJobPostingSchema } from "@/lib/seo/structured-data";
 import { formatJobCompensation } from "@/modules/platform/salary";
 import { listJobs } from "@/modules/platform/store";
 
 export const dynamic = "force-dynamic";
+
+async function loadPublishedJob(slug: string) {
+  const dbRes = await dbGetPublishedJobBySlug(slug);
+  if (dbRes.configured) {
+    return dbRes.job;
+  }
+  return (
+    listJobs().find((item) => item.slug === slug && item.status === "Published") ?? null
+  );
+}
 
 export async function generateMetadata({
   params,
@@ -19,10 +29,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  await hydrateDomainsFromPostgres(["jobs"]);
-  const job = listJobs().find(
-    (item) => item.slug === slug && item.status === "Published",
-  );
+  const job = await loadPublishedJob(slug);
   if (!job) {
     return { title: "Vacancy Not Found" };
   }
@@ -43,10 +50,7 @@ export default async function JobDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  await hydrateDomainsFromPostgres(["jobs"]);
-  const job = listJobs().find(
-    (item) => item.slug === slug && item.status === "Published",
-  );
+  const job = await loadPublishedJob(slug);
 
   if (!job) {
     notFound();

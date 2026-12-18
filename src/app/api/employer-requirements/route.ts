@@ -7,8 +7,14 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbFindOrganizationById,
+  dbGetRequirementById,
+  dbListScopedRequirements,
+  dbResolveActiveEmployerOrgIds,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   isDatabasePersistenceError,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
@@ -53,12 +59,17 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
+  if (!hasAllowedRole(session, ["staff", "admin", "employer"])) {
+    return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  }
+
+  const scope = toSessionScope(session);
+
   try {
-    await hydrateDomainsFromPostgres(
-      session.role === "employer"
-        ? ["requirements", "organizations"]
-        : ["requirements"],
-    );
+    const dbRes = await dbListScopedRequirements(scope);
+    if (dbRes.configured) {
+      return NextResponse.json({ requirements: dbRes.requirements });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -68,26 +79,22 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ requirements: allReqs });
   }
 
-  if (session.role === "employer") {
-    const scope = toSessionScope(session);
-    if (session.accountStatus === "active") {
-      return NextResponse.json({
-        requirements: allReqs.filter((req) =>
-          hasEmployerOrganizationAccess(scope, req.organizationId),
-        ),
-      });
-    }
+  if (session.accountStatus === "active") {
     return NextResponse.json({
-      requirements: allReqs.filter(
-        (req) =>
-          Boolean(session.organizationId) &&
-          req.organizationId === session.organizationId &&
-          req.contactEmail.toLowerCase() === session.email.toLowerCase(),
+      requirements: allReqs.filter((req) =>
+        hasEmployerOrganizationAccess(scope, req.organizationId),
       ),
     });
   }
 
-  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  return NextResponse.json({
+    requirements: allReqs.filter(
+      (req) =>
+        Boolean(session.organizationId) &&
+        req.organizationId === session.organizationId &&
+        req.contactEmail.toLowerCase() === session.email.toLowerCase(),
+    ),
+  });
 }
 
 export async function POST(request: NextRequest) {
@@ -137,6 +144,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   let organizationId: string;
   let organizationName = body.organizationName;
 
@@ -144,12 +158,40 @@ export async function POST(request: NextRequest) {
     session &&
     session.role === "employer" &&
     session.emailVerified &&
-    session.accountStatus !== "suspended" &&
-    session.organizationId
+    session.accountStatus !== "suspended"
   ) {
-    organizationId = session.organizationId;
-    if (session.organizationName) {
-      organizationName = session.organizationName;
+    let resolvedOrgId = session.organizationId;
+    if (dbConfigured && session.accountStatus === "active") {
+      try {
+        const activeOrgIds = await dbResolveActiveEmployerOrgIds(toSessionScope(session));
+        if (resolvedOrgId && activeOrgIds.includes(resolvedOrgId)) {
+          // Keep requested/session primary org
+        } else if (activeOrgIds[0]) {
+          resolvedOrgId = activeOrgIds[0];
+        }
+      } catch (error) {
+        return databaseErrorResponse(error);
+      }
+    }
+
+    if (resolvedOrgId) {
+      organizationId = resolvedOrgId;
+      if (dbConfigured) {
+        try {
+          const org = (await dbFindOrganizationById(resolvedOrgId)).organization;
+          if (org?.displayName) {
+            organizationName = org.displayName;
+          } else if (session.organizationName) {
+            organizationName = session.organizationName;
+          }
+        } catch (error) {
+          return databaseErrorResponse(error);
+        }
+      } else if (session.organizationName) {
+        organizationName = session.organizationName;
+      }
+    } else {
+      organizationId = `org-intake-${randomUUID()}`;
     }
   } else if (
     session &&
@@ -167,6 +209,7 @@ export async function POST(request: NextRequest) {
     ...body,
     organizationId,
     organizationName,
+    ...(dbConfigured ? { skipStoreInsert: true } : {}),
   });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
@@ -213,8 +256,13 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let targetOverride:
+    | Awaited<ReturnType<typeof dbGetRequirementById>>["requirement"]
+    | undefined;
   try {
-    await hydrateDomainsFromPostgres(["requirements"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetRequirementById(id)).requirement;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -225,7 +273,7 @@ export async function PATCH(request: NextRequest) {
     "notifications",
     "outboxEvents",
   ]);
-  const updated = updateEmployerRequirementStatus(id, status);
+  const updated = updateEmployerRequirementStatus(id, status, targetOverride);
   if (!updated) {
     return NextResponse.json(
       { error: "Hiring requirement not found." },

@@ -4,6 +4,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import type { DocumentBucket, DocumentCategory } from "@/modules/platform/types";
+import { isProductionStrictMode } from "@/lib/config/production-guard";
 
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -29,6 +30,11 @@ function getDownloadSigningSecret(): Buffer {
   const envSecret = process.env.YCS_SESSION_SECRET?.trim();
   if (envSecret && envSecret.length >= 16) {
     return Buffer.from(`doc:${envSecret}`, "utf8");
+  }
+  if (isProductionStrictMode()) {
+    throw new Error(
+      "YCS_SESSION_SECRET is required in production to sign private document downloads.",
+    );
   }
   if (!globalForDocVault.__ycsDocSigningSecret) {
     globalForDocVault.__ycsDocSigningSecret = randomBytes(32);
@@ -135,6 +141,15 @@ export async function storePrivateDocumentBytes(input: {
         storageMode: "supabase_signed",
       };
     }
+    if (isProductionStrictMode()) {
+      throw new Error(
+        `Private document upload to Supabase Storage failed in production: ${error.message}`,
+      );
+    }
+  } else if (isProductionStrictMode()) {
+    throw new Error(
+      "SUPABASE_SERVICE_ROLE_KEY and NEXT_PUBLIC_SUPABASE_URL are required for document storage in production.",
+    );
   }
 
   return {
@@ -232,7 +247,20 @@ export async function createPrivateSignedDownloadUrl(input: {
       if (!error && data?.signedUrl) {
         return data.signedUrl;
       }
+      if (isProductionStrictMode()) {
+        throw new Error(
+          `Unable to mint Supabase Storage signed download URL in production: ${error?.message ?? "unknown error"}`,
+        );
+      }
+    } else if (isProductionStrictMode()) {
+      throw new Error(
+        "Supabase Storage admin client is required to sign private downloads in production.",
+      );
     }
+  } else if (isProductionStrictMode()) {
+    throw new Error(
+      "Server-local vault downloads are disabled in strict production mode.",
+    );
   }
 
   const token = createSignedDownloadToken({

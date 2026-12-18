@@ -5,8 +5,15 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbGetNotificationPreferencesForEmail,
+  dbListOutboxEvents,
+  dbListScopedNotifications,
+  dbMarkAllScopedNotificationsRead,
+  dbMarkScopedNotificationRead,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
@@ -19,7 +26,10 @@ import {
   restoreWorkspaceSnapshot,
   updateNotificationPreferences,
 } from "@/modules/platform/store";
-import type { SearchSessionScope } from "@/modules/platform/types";
+import type {
+  NotificationPreferenceRecord,
+  SearchSessionScope,
+} from "@/modules/platform/types";
 
 function toSessionScope(session: SessionPayload): SearchSessionScope {
   return {
@@ -40,20 +50,34 @@ export async function GET(request: NextRequest) {
   const { session } = auth;
 
   const isPrivileged = hasAllowedRole(session, ["staff", "admin"]);
+  const scope = toSessionScope(session);
 
   try {
-    await hydrateDomainsFromPostgres(
-      isPrivileged
-        ? ["notifications", "notification_prefs", "outbox"]
-        : session.role === "employer"
-          ? ["notifications", "notification_prefs", "organizations"]
-          : ["notifications", "notification_prefs"],
-    );
+    if (await isDatabaseConfigured()) {
+      const [notifRes, prefRes, outboxRes] = await Promise.all([
+        dbListScopedNotifications(scope),
+        dbGetNotificationPreferencesForEmail(session.email),
+        isPrivileged ? dbListOutboxEvents() : Promise.resolve(null),
+      ]);
+      const unreadCount = notifRes.notifications.filter((item) => !item.isRead).length;
+      if (isPrivileged) {
+        return NextResponse.json({
+          notifications: notifRes.notifications,
+          unreadCount,
+          preferences: prefRes.preferences,
+          outboxEvents: outboxRes?.outboxEvents ?? [],
+        });
+      }
+      return NextResponse.json({
+        notifications: notifRes.notifications,
+        unreadCount,
+        preferences: prefRes.preferences,
+      });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
-  const scope = toSessionScope(session);
   const notifications = listScopedNotifications(scope);
   const unreadCount = notifications.filter((item) => !item.isRead).length;
   const preferences = getNotificationPreferences(session.email);
@@ -97,6 +121,13 @@ export async function PATCH(request: NextRequest) {
 
   const scope = toSessionScope(session);
 
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   if (body.action === "mark_read") {
     const id = typeof body.notificationId === "string" ? body.notificationId.trim() : "";
     if (!id) {
@@ -106,12 +137,23 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    try {
-      await hydrateDomainsFromPostgres(
-        session.role === "employer" ? ["notifications", "organizations"] : ["notifications"],
-      );
-    } catch (error) {
-      return databaseErrorResponse(error);
+    if (dbConfigured) {
+      try {
+        const res = await dbMarkScopedNotificationRead(scope, id);
+        if (!res.notification) {
+          return NextResponse.json(
+            { error: "Notification not found for your account." },
+            { status: 404 },
+          );
+        }
+        const listRes = await dbListScopedNotifications(scope);
+        return NextResponse.json({
+          notification: res.notification,
+          unreadCount: listRes.notifications.filter((item) => !item.isRead).length,
+        });
+      } catch (error) {
+        return databaseErrorResponse(error);
+      }
     }
 
     const snapshot = captureWorkspaceSnapshot(["notifications"]);
@@ -138,12 +180,16 @@ export async function PATCH(request: NextRequest) {
   }
 
   if (body.action === "mark_all_read") {
-    try {
-      await hydrateDomainsFromPostgres(
-        session.role === "employer" ? ["notifications", "organizations"] : ["notifications"],
-      );
-    } catch (error) {
-      return databaseErrorResponse(error);
+    if (dbConfigured) {
+      try {
+        const res = await dbMarkAllScopedNotificationsRead(scope);
+        return NextResponse.json({
+          updatedCount: res.updatedCount,
+          unreadCount: 0,
+        });
+      } catch (error) {
+        return databaseErrorResponse(error);
+      }
     }
 
     const snapshot = captureWorkspaceSnapshot(["notifications"]);
@@ -165,14 +211,44 @@ export async function PATCH(request: NextRequest) {
   }
 
   if (body.action === "update_preferences") {
-    try {
-      await hydrateDomainsFromPostgres(["notification_prefs"]);
-    } catch (error) {
-      return databaseErrorResponse(error);
+    const prefsInput =
+      body.preferences && typeof body.preferences === "object" ? body.preferences : {};
+
+    if (dbConfigured) {
+      let preferences: NotificationPreferenceRecord;
+      try {
+        const { preferences: current } = await dbGetNotificationPreferencesForEmail(
+          session.email,
+        );
+        preferences = {
+          email: current.email,
+          securityAlerts: true,
+          recruitmentUpdates:
+            typeof prefsInput.recruitmentUpdates === "boolean"
+              ? prefsInput.recruitmentUpdates
+              : current.recruitmentUpdates,
+          hrPayrollUpdates:
+            typeof prefsInput.hrPayrollUpdates === "boolean"
+              ? prefsInput.hrPayrollUpdates
+              : current.hrPayrollUpdates,
+          billingNotices:
+            typeof prefsInput.billingNotices === "boolean"
+              ? prefsInput.billingNotices
+              : current.billingNotices,
+          trainingNotices:
+            typeof prefsInput.trainingNotices === "boolean"
+              ? prefsInput.trainingNotices
+              : current.trainingNotices,
+          updatedAt: new Date().toISOString(),
+        };
+        await syncMutationBundleToPostgres({ notificationPrefs: preferences });
+      } catch (error) {
+        return databaseErrorResponse(error);
+      }
+      return NextResponse.json({ preferences });
     }
 
     const snapshot = captureWorkspaceSnapshot(["notificationPrefs"]);
-    const prefsInput = body.preferences && typeof body.preferences === "object" ? body.preferences : {};
     const preferences = updateNotificationPreferences(session.email, prefsInput);
 
     try {

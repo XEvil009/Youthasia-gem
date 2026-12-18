@@ -1,4 +1,8 @@
 import {
+  calculateIndiaGstBreakdown,
+  calculateIndianStatutoryPayroll,
+} from "./compliance";
+import {
   INITIAL_APPLICATIONS,
   INITIAL_ASSIGNMENTS,
   INITIAL_ATTENDANCE_RECORDS,
@@ -111,135 +115,188 @@ const globalForYcsStore = globalThis as typeof globalThis & {
   __ycsPaymentOrders?: PaymentOrderRecord[];
 };
 
+function shouldSeedMemoryStore(): boolean {
+  if (typeof window !== "undefined" && process.env.VITEST !== "true") {
+    return false;
+  }
+  if (process.env.NODE_ENV === "production" && process.env.VITEST !== "true") {
+    return false;
+  }
+  if (process.env.YCS_STRICT_PRODUCTION?.trim().toLowerCase() === "true") {
+    return false;
+  }
+  if (process.env.YCS_ALLOW_DEMO_SEED?.trim().toLowerCase() === "false") {
+    return false;
+  }
+  if (process.env.YCS_DATABASE_URL?.trim()) {
+    return false;
+  }
+  return true;
+}
+
 function getOrganizationStore(): OrganizationRecord[] {
   if (!globalForYcsStore.__ycsOrganizations) {
-    globalForYcsStore.__ycsOrganizations = INITIAL_ORGANIZATIONS.map((item) => ({ ...item }));
+    globalForYcsStore.__ycsOrganizations = shouldSeedMemoryStore()
+      ? INITIAL_ORGANIZATIONS.map((item) => ({ ...item }))
+      : [];
   }
   return globalForYcsStore.__ycsOrganizations;
 }
 
 function getMembershipStore(): OrganizationMembershipRecord[] {
   if (!globalForYcsStore.__ycsOrganizationMemberships) {
-    globalForYcsStore.__ycsOrganizationMemberships = INITIAL_ORGANIZATION_MEMBERSHIPS.map(
-      (item) => ({ ...item }),
-    );
+    globalForYcsStore.__ycsOrganizationMemberships = shouldSeedMemoryStore()
+      ? INITIAL_ORGANIZATION_MEMBERSHIPS.map((item) => ({ ...item }))
+      : [];
   }
   return globalForYcsStore.__ycsOrganizationMemberships;
 }
 
 function getJobStore(): YcsJob[] {
   if (!globalForYcsStore.__ycsJobs) {
-    globalForYcsStore.__ycsJobs = [...YCS_JOBS];
+    globalForYcsStore.__ycsJobs = shouldSeedMemoryStore() ? [...YCS_JOBS] : [];
   }
   return globalForYcsStore.__ycsJobs;
 }
 
 function getEnquiryStore(): EnquiryRecord[] {
   if (!globalForYcsStore.__ycsEnquiries) {
-    globalForYcsStore.__ycsEnquiries = [...INITIAL_ENQUIRIES];
+    globalForYcsStore.__ycsEnquiries = shouldSeedMemoryStore()
+      ? [...INITIAL_ENQUIRIES]
+      : [];
   }
   return globalForYcsStore.__ycsEnquiries;
 }
 
 function getApplicationStore(): JobApplicationRecord[] {
   if (!globalForYcsStore.__ycsApplications) {
-    globalForYcsStore.__ycsApplications = [...INITIAL_APPLICATIONS];
+    globalForYcsStore.__ycsApplications = shouldSeedMemoryStore()
+      ? [...INITIAL_APPLICATIONS]
+      : [];
   }
   return globalForYcsStore.__ycsApplications;
 }
 
 function getRequirementStore(): EmployerRequirementRecord[] {
   if (!globalForYcsStore.__ycsEmployerRequirements) {
-    globalForYcsStore.__ycsEmployerRequirements = [...INITIAL_EMPLOYER_REQUIREMENTS];
+    globalForYcsStore.__ycsEmployerRequirements = shouldSeedMemoryStore()
+      ? [...INITIAL_EMPLOYER_REQUIREMENTS]
+      : [];
   }
   return globalForYcsStore.__ycsEmployerRequirements;
 }
 
 function getInterviewStore(): InterviewRecord[] {
   if (!globalForYcsStore.__ycsInterviews) {
-    globalForYcsStore.__ycsInterviews = [...INITIAL_INTERVIEWS];
+    globalForYcsStore.__ycsInterviews = shouldSeedMemoryStore()
+      ? [...INITIAL_INTERVIEWS]
+      : [];
   }
   return globalForYcsStore.__ycsInterviews;
 }
 
 function getAssignmentStore(): StaffingAssignmentRecord[] {
   if (!globalForYcsStore.__ycsAssignments) {
-    globalForYcsStore.__ycsAssignments = [...INITIAL_ASSIGNMENTS];
+    globalForYcsStore.__ycsAssignments = shouldSeedMemoryStore()
+      ? [...INITIAL_ASSIGNMENTS]
+      : [];
   }
   return globalForYcsStore.__ycsAssignments;
 }
 
 function getAttendanceStore(): AttendanceLedgerRecord[] {
   if (!globalForYcsStore.__ycsAttendanceRecords) {
-    globalForYcsStore.__ycsAttendanceRecords = [...INITIAL_ATTENDANCE_RECORDS];
+    globalForYcsStore.__ycsAttendanceRecords = shouldSeedMemoryStore()
+      ? [...INITIAL_ATTENDANCE_RECORDS]
+      : [];
   }
   return globalForYcsStore.__ycsAttendanceRecords;
 }
 
 function getLeaveStore(): LeaveRequestRecord[] {
   if (!globalForYcsStore.__ycsLeaveRequests) {
-    globalForYcsStore.__ycsLeaveRequests = [...INITIAL_LEAVE_REQUESTS];
+    globalForYcsStore.__ycsLeaveRequests = shouldSeedMemoryStore()
+      ? [...INITIAL_LEAVE_REQUESTS]
+      : [];
   }
   return globalForYcsStore.__ycsLeaveRequests;
 }
 
 function getPayrollStore(): PayrollRecord[] {
   if (!globalForYcsStore.__ycsPayrollRuns) {
-    globalForYcsStore.__ycsPayrollRuns = [...INITIAL_PAYROLL_RUNS];
+    globalForYcsStore.__ycsPayrollRuns = shouldSeedMemoryStore()
+      ? [...INITIAL_PAYROLL_RUNS]
+      : [];
   }
   return globalForYcsStore.__ycsPayrollRuns;
 }
 
 function getInvoiceStore(): InvoiceRecord[] {
   if (!globalForYcsStore.__ycsInvoices) {
-    globalForYcsStore.__ycsInvoices = [...INITIAL_INVOICES];
+    globalForYcsStore.__ycsInvoices = shouldSeedMemoryStore()
+      ? [...INITIAL_INVOICES]
+      : [];
   }
   return globalForYcsStore.__ycsInvoices;
 }
 
 function getSupportStore(): SupportTicketRecord[] {
   if (!globalForYcsStore.__ycsSupportTickets) {
-    globalForYcsStore.__ycsSupportTickets = [...INITIAL_SUPPORT_TICKETS];
+    globalForYcsStore.__ycsSupportTickets = shouldSeedMemoryStore()
+      ? [...INITIAL_SUPPORT_TICKETS]
+      : [];
   }
   return globalForYcsStore.__ycsSupportTickets;
 }
 
 function getTrainingRegStore(): TrainingRegistrationRecord[] {
   if (!globalForYcsStore.__ycsTrainingRegistrations) {
-    globalForYcsStore.__ycsTrainingRegistrations = [...INITIAL_TRAINING_REGISTRATIONS];
+    globalForYcsStore.__ycsTrainingRegistrations = shouldSeedMemoryStore()
+      ? [...INITIAL_TRAINING_REGISTRATIONS]
+      : [];
   }
   return globalForYcsStore.__ycsTrainingRegistrations;
 }
 
 function getPartnerStore(): PartnerReferralRecord[] {
   if (!globalForYcsStore.__ycsPartners) {
-    globalForYcsStore.__ycsPartners = [...INITIAL_PARTNERS];
+    globalForYcsStore.__ycsPartners = shouldSeedMemoryStore()
+      ? [...INITIAL_PARTNERS]
+      : [];
   }
   return globalForYcsStore.__ycsPartners;
 }
 
 function getAuditStore(): AuditLogEntry[] {
   if (!globalForYcsStore.__ycsAuditLogs) {
-    globalForYcsStore.__ycsAuditLogs = [...INITIAL_AUDIT_LOGS];
+    globalForYcsStore.__ycsAuditLogs = shouldSeedMemoryStore()
+      ? [...INITIAL_AUDIT_LOGS]
+      : [];
   }
   return globalForYcsStore.__ycsAuditLogs;
 }
 
 function getBlogStore(): BlogArticleRecord[] {
   if (!globalForYcsStore.__ycsBlogArticles) {
-    globalForYcsStore.__ycsBlogArticles = INITIAL_BLOG_ARTICLES.map((item) => ({
-      ...item,
-      blocks: item.blocks.map((block) =>
-        block.type === "list" ? { ...block, items: [...block.items] } : { ...block },
-      ),
-    }));
+    globalForYcsStore.__ycsBlogArticles = shouldSeedMemoryStore()
+      ? INITIAL_BLOG_ARTICLES.map((item) => ({
+          ...item,
+          blocks: item.blocks.map((block) =>
+            block.type === "list"
+              ? { ...block, items: [...block.items] }
+              : { ...block },
+          ),
+        }))
+      : [];
   }
   return globalForYcsStore.__ycsBlogArticles;
 }
 
 function getNotificationStore(): InAppNotificationRecord[] {
   if (!globalForYcsStore.__ycsNotifications) {
-    globalForYcsStore.__ycsNotifications = INITIAL_NOTIFICATIONS.map((item) => ({ ...item }));
+    globalForYcsStore.__ycsNotifications = shouldSeedMemoryStore()
+      ? INITIAL_NOTIFICATIONS.map((item) => ({ ...item }))
+      : [];
   }
   return globalForYcsStore.__ycsNotifications;
 }
@@ -253,14 +310,18 @@ function getNotificationPrefStore(): Record<string, NotificationPreferenceRecord
 
 function getOutboxStore(): OutboxEventRecord[] {
   if (!globalForYcsStore.__ycsOutboxEvents) {
-    globalForYcsStore.__ycsOutboxEvents = INITIAL_OUTBOX_EVENTS.map((item) => ({ ...item }));
+    globalForYcsStore.__ycsOutboxEvents = shouldSeedMemoryStore()
+      ? INITIAL_OUTBOX_EVENTS.map((item) => ({ ...item }))
+      : [];
   }
   return globalForYcsStore.__ycsOutboxEvents;
 }
 
 function getDocumentStore(): DocumentRecord[] {
   if (!globalForYcsStore.__ycsDocuments) {
-    globalForYcsStore.__ycsDocuments = INITIAL_DOCUMENTS.map((item) => ({ ...item }));
+    globalForYcsStore.__ycsDocuments = shouldSeedMemoryStore()
+      ? INITIAL_DOCUMENTS.map((item) => ({ ...item }))
+      : [];
   }
   return globalForYcsStore.__ycsDocuments;
 }
@@ -277,7 +338,9 @@ function getDocumentBlobStore(): Record<
 
 function getPaymentOrderStore(): PaymentOrderRecord[] {
   if (!globalForYcsStore.__ycsPaymentOrders) {
-    globalForYcsStore.__ycsPaymentOrders = INITIAL_PAYMENT_ORDERS.map((item) => ({ ...item }));
+    globalForYcsStore.__ycsPaymentOrders = shouldSeedMemoryStore()
+      ? INITIAL_PAYMENT_ORDERS.map((item) => ({ ...item }))
+      : [];
   }
   return globalForYcsStore.__ycsPaymentOrders;
 }
@@ -442,8 +505,14 @@ export function updateOrganizationStatus(
     status?: OrganizationStatus;
     verificationStatus?: OrganizationVerificationStatus;
   },
+  targetOverride?: OrganizationRecord | null,
 ): OrganizationRecord | null {
-  const target = getOrganizationStore().find((item) => item.id === id.trim());
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getOrganizationStore().find((item) => item.id === id.trim()) ?? null;
   if (!target) return null;
   if (updates.status) target.status = updates.status;
   if (updates.verificationStatus) target.verificationStatus = updates.verificationStatus;
@@ -607,16 +676,22 @@ function dispatchNotificationEvent(input: {
   getOutboxStore().unshift(outboxEntry);
 }
 
-function slugifyTitle(title: string, city: string): string {
+function slugifyTitle(
+  title: string,
+  city: string,
+  existingSlugsOverride?: readonly string[],
+): string {
   const base = `${title}-${city}`
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 64);
-  const store = getJobStore();
+  const existing = existingSlugsOverride
+    ? new Set(existingSlugsOverride)
+    : new Set(getJobStore().map((j) => j.slug));
   let candidate = base || `vacancy-${Date.now()}`;
   let counter = 2;
-  while (store.some((j) => j.slug === candidate)) {
+  while (existing.has(candidate)) {
     candidate = `${base}-${counter}`;
     counter += 1;
   }
@@ -647,7 +722,11 @@ export function createJob(input: {
   summary?: unknown;
   status?: unknown;
   sourceRequirementId?: unknown;
-}): { ok: true; record: YcsJob } | { ok: false; error: string } {
+  sourceRequirementOverride?: EmployerRequirementRecord | null;
+  organizationOverride?: OrganizationRecord | null;
+  existingSlugsOverride?: readonly string[];
+  skipStoreInsert?: boolean;
+}): { ok: true; record: YcsJob; updatedRequirement?: EmployerRequirementRecord } | { ok: false; error: string } {
   const title = typeof input.title === "string" ? input.title.trim() : "";
   let organizationId =
     typeof input.organizationId === "string" && input.organizationId.trim()
@@ -656,15 +735,19 @@ export function createJob(input: {
   let employerDisplay =
     typeof input.employerDisplay === "string" ? input.employerDisplay.trim() : "";
   const reqTarget =
-    typeof input.sourceRequirementId === "string" && input.sourceRequirementId
-      ? getRequirementStore().find((item) => item.id === input.sourceRequirementId)
-      : undefined;
+    input.sourceRequirementOverride !== undefined
+      ? input.sourceRequirementOverride ?? undefined
+      : typeof input.sourceRequirementId === "string" && input.sourceRequirementId
+        ? getRequirementStore().find((item) => item.id === input.sourceRequirementId)
+        : undefined;
   if (!organizationId && reqTarget?.organizationId) {
     organizationId = reqTarget.organizationId;
   }
   if (!employerDisplay && organizationId) {
     employerDisplay =
-      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ?? "";
+      input.organizationOverride?.displayName ??
+      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ??
+      "";
   }
   const industry =
     typeof input.industry === "string" && input.industry.trim()
@@ -748,7 +831,7 @@ export function createJob(input: {
   }
 
   const salaryDisclosed = minParsed !== null && minParsed > 0;
-  const slug = slugifyTitle(title, city);
+  const slug = slugifyTitle(title, city, input.existingSlugsOverride);
   const id = nextEntityId("job");
 
   const record: YcsJob = {
@@ -788,10 +871,14 @@ export function createJob(input: {
     featured: true,
   };
 
-  getJobStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getJobStore().unshift(record);
+  }
 
+  let updatedRequirement: EmployerRequirementRecord | undefined;
   if (reqTarget) {
     reqTarget.status = "Approved";
+    updatedRequirement = { ...reqTarget };
   }
 
   appendAuditLog(
@@ -801,14 +888,24 @@ export function createJob(input: {
     `${record.status} vacancy "${record.title}" (${record.employerDisplay}, ${record.city}).`,
   );
 
-  return { ok: true, record };
+  return {
+    ok: true,
+    record,
+    ...(updatedRequirement ? { updatedRequirement } : {}),
+  };
 }
 
 export function updateJobStatus(
   id: string,
   status: JobPublicationStatus,
+  targetOverride?: YcsJob | null,
 ): YcsJob | null {
-  const target = getJobStore().find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getJobStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   target.status = status;
   appendAuditLog(
@@ -833,6 +930,7 @@ export function createEnquiry(input: {
   category?: unknown;
   message?: unknown;
   consentAccepted?: unknown;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: EnquiryRecord } | { ok: false; error: string } {
   const name = typeof input.name === "string" ? input.name.trim() : "";
   const email = typeof input.email === "string" ? input.email.trim() : "";
@@ -874,7 +972,9 @@ export function createEnquiry(input: {
     createdAt: new Date().toISOString(),
   };
 
-  getEnquiryStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getEnquiryStore().unshift(record);
+  }
   appendAuditLog(
     "Public Portal",
     "ENQUIRY_LOGGED",
@@ -899,9 +999,14 @@ export function createEnquiry(input: {
 export function updateEnquiryStatus(
   id: string,
   status: EnquiryStatus,
+  targetOverride?: EnquiryRecord | null,
 ): EnquiryRecord | null {
-  const store = getEnquiryStore();
-  const target = store.find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getEnquiryStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   target.status = status;
   appendAuditLog(
@@ -952,9 +1057,15 @@ export function createJobApplication(input: {
   noticePeriod?: unknown;
   cvSummary?: unknown;
   consentAccepted?: unknown;
+  jobOverride?: YcsJob | null;
+  duplicateOverride?: JobApplicationRecord | null;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: JobApplicationRecord } | { ok: false; error: string } {
   const jobId = typeof input.jobId === "string" ? input.jobId.trim() : "";
-  const job = getJobStore().find((j) => j.id === jobId);
+  const job =
+    input.jobOverride !== undefined
+      ? input.jobOverride ?? undefined
+      : getJobStore().find((j) => j.id === jobId);
 
   if (!job || job.status !== "Published") {
     return {
@@ -1006,13 +1117,15 @@ export function createJobApplication(input: {
     return { ok: false, error: "Please confirm candidate data consent before applying." };
   }
 
-  const store = getApplicationStore();
-  const duplicate = store.find(
-    (app) =>
-      app.jobId === job.id &&
-      app.candidateEmail.toLowerCase() === candidateEmail &&
-      app.stage !== "Withdrawn",
-  );
+  const duplicate =
+    input.duplicateOverride !== undefined
+      ? input.duplicateOverride ?? undefined
+      : getApplicationStore().find(
+          (app) =>
+            app.jobId === job.id &&
+            app.candidateEmail.toLowerCase() === candidateEmail &&
+            app.stage !== "Withdrawn",
+        );
   if (duplicate) {
     return {
       ok: false,
@@ -1046,7 +1159,9 @@ export function createJobApplication(input: {
     submittedAt: new Date().toISOString(),
   };
 
-  store.unshift(record);
+  if (!input.skipStoreInsert) {
+    getApplicationStore().unshift(record);
+  }
   appendAuditLog(
     "Candidate",
     "APPLICATION_SUBMITTED",
@@ -1071,9 +1186,14 @@ export function createJobApplication(input: {
 export function updateApplicationStage(
   id: string,
   stage: ApplicationStage,
+  targetOverride?: JobApplicationRecord | null,
 ): JobApplicationRecord | null {
-  const store = getApplicationStore();
-  const target = store.find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getApplicationStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   target.stage = stage;
   appendAuditLog(
@@ -1116,6 +1236,7 @@ export function createEmployerRequirement(input: {
   budgetSummary?: unknown;
   notes?: unknown;
   consentAccepted?: unknown;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: EmployerRequirementRecord } | { ok: false; error: string } {
   const organizationId =
     typeof input.organizationId === "string" && input.organizationId.trim()
@@ -1191,7 +1312,9 @@ export function createEmployerRequirement(input: {
     submittedAt: new Date().toISOString(),
   };
 
-  getRequirementStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getRequirementStore().unshift(record);
+  }
   appendAuditLog(
     "Employer Intake",
     "REQUIREMENT_SUBMITTED",
@@ -1204,9 +1327,14 @@ export function createEmployerRequirement(input: {
 export function updateEmployerRequirementStatus(
   id: string,
   status: RequirementReviewStatus,
+  targetOverride?: EmployerRequirementRecord | null,
 ): EmployerRequirementRecord | null {
-  const store = getRequirementStore();
-  const target = store.find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getRequirementStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   target.status = status;
   appendAuditLog(
@@ -1245,10 +1373,17 @@ export function createInterview(input: {
   locationOrLink?: unknown;
   interviewer?: unknown;
   outcomeNotes?: unknown;
-}): { ok: true; record: InterviewRecord } | { ok: false; error: string } {
+  applicationOverride?: JobApplicationRecord | null;
+  skipStoreInsert?: boolean;
+}): { ok: true; record: InterviewRecord; updatedApplication: JobApplicationRecord } | { ok: false; error: string } {
   const applicationId =
     typeof input.applicationId === "string" ? input.applicationId.trim() : "";
-  const application = getApplicationStore().find((a) => a.id === applicationId);
+  const application =
+    input.applicationOverride !== undefined
+      ? input.applicationOverride
+        ? { ...input.applicationOverride }
+        : undefined
+      : getApplicationStore().find((a) => a.id === applicationId);
   if (!application || application.stage === "Withdrawn") {
     return { ok: false, error: "Select an active candidate application to schedule an interview." };
   }
@@ -1293,7 +1428,9 @@ export function createInterview(input: {
     outcomeNotes: outcomeNotes || "Initial interview round scheduled.",
   };
 
-  getInterviewStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getInterviewStore().unshift(record);
+  }
   application.stage = "Interview Scheduled";
   appendAuditLog(
     "Staff Coordinator",
@@ -1316,14 +1453,20 @@ export function createInterview(input: {
     outboxSummary: `Dispatched interview schedule notice ${record.referenceCode}.`,
   });
 
-  return { ok: true, record };
+  return { ok: true, record, updatedApplication: { ...application } };
 }
 
 export function updateInterview(
   id: string,
   updates: { status?: InterviewStatus; outcomeNotes?: string },
+  targetOverride?: InterviewRecord | null,
 ): InterviewRecord | null {
-  const target = getInterviewStore().find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getInterviewStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   if (updates.status) target.status = updates.status;
   if (typeof updates.outcomeNotes === "string") {
@@ -1354,6 +1497,8 @@ export function createAssignment(input: {
   employerOfRecordNote?: unknown;
   startDate?: unknown;
   monthlyGrossInr?: unknown;
+  organizationOverride?: OrganizationRecord | null;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: StaffingAssignmentRecord } | { ok: false; error: string } {
   const workerName = typeof input.workerName === "string" ? input.workerName.trim() : "";
   const workerEmailRaw =
@@ -1366,7 +1511,9 @@ export function createAssignment(input: {
     typeof input.clientOrganization === "string" ? input.clientOrganization.trim() : "";
   if (!clientOrganization && organizationId) {
     clientOrganization =
-      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ?? "";
+      input.organizationOverride?.displayName ??
+      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ??
+      "";
   }
   const roleTitle = typeof input.roleTitle === "string" ? input.roleTitle.trim() : "";
   const worksiteCity =
@@ -1421,7 +1568,9 @@ export function createAssignment(input: {
     status: "Onboarding",
   };
 
-  getAssignmentStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getAssignmentStore().unshift(record);
+  }
   appendAuditLog(
     "Staff Coordinator",
     "ASSIGNMENT_CREATED",
@@ -1435,8 +1584,14 @@ export function createAssignment(input: {
 export function updateAssignmentStatus(
   id: string,
   status: AssignmentStatus,
+  targetOverride?: StaffingAssignmentRecord | null,
 ): StaffingAssignmentRecord | null {
-  const target = getAssignmentStore().find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getAssignmentStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   target.status = status;
   appendAuditLog(
@@ -1458,11 +1613,19 @@ export function createPayrollRun(input: {
   payableDays?: unknown;
   presentDays?: unknown;
   deductionsInr?: unknown;
+  tdsInr?: unknown;
+  otherDeductionsInr?: unknown;
+  epfWageCappedAt15k?: unknown;
   useAttendanceLedger?: unknown;
+  assignmentOverride?: StaffingAssignmentRecord;
+  attendanceSummaryOverride?: AssignmentAttendanceSummary;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: PayrollRecord } | { ok: false; error: string } {
   const assignmentId =
     typeof input.assignmentId === "string" ? input.assignmentId.trim() : "";
-  const assignment = getAssignmentStore().find((a) => a.id === assignmentId);
+  const assignment =
+    input.assignmentOverride ??
+    getAssignmentStore().find((a) => a.id === assignmentId);
   if (!assignment) {
     return { ok: false, error: "Select a valid staffing assignment." };
   }
@@ -1472,7 +1635,6 @@ export function createPayrollRun(input: {
       ? input.periodLabel.trim()
       : "December 2026";
   const payableDays = Number(input.payableDays);
-  const deductionsInr = Number(input.deductionsInr ?? 0);
   const useAttendanceLedger = input.useAttendanceLedger === true;
 
   if (!Number.isInteger(payableDays) || payableDays < 1 || payableDays > 31) {
@@ -1483,11 +1645,9 @@ export function createPayrollRun(input: {
   let attendanceSourceNote: string | undefined;
 
   if (useAttendanceLedger) {
-    const summary = summarizeAssignmentAttendance(
-      assignment.id,
-      periodLabel,
-      payableDays,
-    );
+    const summary =
+      input.attendanceSummaryOverride ??
+      summarizeAssignmentAttendance(assignment.id, periodLabel, payableDays);
     presentDays = summary.effectivePayablePresentDays;
     attendanceSourceNote = `Attendance ledger: ${summary.presentUnits} worked + ${summary.approvedPaidLeaveDays} paid leave day(s)`;
   }
@@ -1506,15 +1666,48 @@ export function createPayrollRun(input: {
   }
   const cleanPresentDays = normalizedHalfDays / 2;
 
-  if (!Number.isFinite(deductionsInr) || deductionsInr < 0) {
+  const hasExplicitManualDeductions =
+    input.deductionsInr !== undefined &&
+    input.deductionsInr !== null &&
+    String(input.deductionsInr).trim() !== "";
+  const manualDeductionsVal = hasExplicitManualDeductions
+    ? Number(input.deductionsInr)
+    : undefined;
+  if (
+    manualDeductionsVal !== undefined &&
+    (!Number.isFinite(manualDeductionsVal) || manualDeductionsVal < 0)
+  ) {
     return { ok: false, error: "Deductions must be zero or positive." };
   }
 
-  const proratedGross = Math.round(
-    (assignment.monthlyGrossInr * cleanPresentDays) / payableDays,
-  );
-  const cleanDeductions = Math.round(deductionsInr);
-  const netPayableInr = Math.max(0, proratedGross - cleanDeductions);
+  const tdsInr =
+    input.tdsInr !== undefined && input.tdsInr !== null && String(input.tdsInr).trim() !== ""
+      ? Number(input.tdsInr)
+      : 0;
+  const otherDeductionsInr =
+    input.otherDeductionsInr !== undefined &&
+    input.otherDeductionsInr !== null &&
+    String(input.otherDeductionsInr).trim() !== ""
+      ? Number(input.otherDeductionsInr)
+      : 0;
+
+  if (!Number.isFinite(tdsInr) || tdsInr < 0 || !Number.isFinite(otherDeductionsInr) || otherDeductionsInr < 0) {
+    return { ok: false, error: "TDS and other deductions must be zero or positive." };
+  }
+
+  const statutoryCalc = calculateIndianStatutoryPayroll({
+    monthlyGrossInr: assignment.monthlyGrossInr,
+    payableDays,
+    presentDays: cleanPresentDays,
+    tdsInr,
+    otherDeductionsInr,
+    epfWageCappedAt15k: input.epfWageCappedAt15k !== false,
+    manualDeductionsOverrideInr: manualDeductionsVal,
+  });
+
+  if (!statutoryCalc.ok) {
+    return statutoryCalc;
+  }
 
   const record: PayrollRecord = {
     id: nextEntityId("pay"),
@@ -1526,14 +1719,17 @@ export function createPayrollRun(input: {
     periodLabel,
     payableDays,
     presentDays: cleanPresentDays,
-    grossInr: proratedGross,
-    deductionsInr: cleanDeductions,
-    netPayableInr,
+    grossInr: statutoryCalc.data.grossInr,
+    deductionsInr: statutoryCalc.data.deductionsInr,
+    netPayableInr: statutoryCalc.data.netPayableInr,
     status: "Draft",
     ...(attendanceSourceNote ? { attendanceSourceNote } : {}),
+    statutoryBreakdown: statutoryCalc.data.statutoryBreakdown,
   };
 
-  getPayrollStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getPayrollStore().unshift(record);
+  }
   appendAuditLog(
     "Payroll Operations",
     "PAYROLL_PREPARED",
@@ -1547,8 +1743,17 @@ export function createPayrollRun(input: {
 export function updatePayrollStatus(
   id: string,
   status: PayrollStatus,
+  overrides?: {
+    target?: PayrollRecord | null;
+    assignment?: StaffingAssignmentRecord | null;
+  },
 ): PayrollRecord | null {
-  const target = getPayrollStore().find((item) => item.id === id);
+  const target =
+    overrides && "target" in overrides
+      ? overrides.target
+        ? { ...overrides.target }
+        : null
+      : getPayrollStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   target.status = status;
   appendAuditLog(
@@ -1558,7 +1763,10 @@ export function updatePayrollStatus(
     `Marked payroll record ${target.referenceCode} as ${status}.`,
   );
   if (status === "Verified" || status === "Approved") {
-    const asg = getAssignmentStore().find((item) => item.id === target.assignmentId);
+    const asg =
+      overrides && "assignment" in overrides
+        ? overrides.assignment ?? undefined
+        : getAssignmentStore().find((item) => item.id === target.assignmentId);
     if (asg?.workerEmail) {
       dispatchNotificationEvent({
         eventType: status === "Approved" ? "PAYROLL_APPROVED" : "PAYROLL_VERIFIED",
@@ -1588,6 +1796,13 @@ export function createInvoice(input: {
   serviceDescription?: unknown;
   subtotalInr?: unknown;
   dueDate?: unknown;
+  sacCode?: unknown;
+  placeOfSupplyState?: unknown;
+  buyerGstin?: unknown;
+  gstRatePct?: unknown;
+  organizationOverride?: OrganizationRecord | null;
+  nextSequenceHint?: number;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: InvoiceRecord } | { ok: false; error: string } {
   const organizationId =
     typeof input.organizationId === "string" && input.organizationId.trim()
@@ -1597,7 +1812,9 @@ export function createInvoice(input: {
     typeof input.clientOrganization === "string" ? input.clientOrganization.trim() : "";
   if (!clientOrganization && organizationId) {
     clientOrganization =
-      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ?? "";
+      input.organizationOverride?.displayName ??
+      getOrganizationStore().find((org) => org.id === organizationId)?.displayName ??
+      "";
   }
   const serviceDescription =
     typeof input.serviceDescription === "string" ? input.serviceDescription.trim() : "";
@@ -1617,14 +1834,31 @@ export function createInvoice(input: {
     return { ok: false, error: "Subtotal INR must be at least 100." };
   }
 
-  const cleanSubtotal = Math.round(subtotalInr);
-  const gstInr = Math.round(cleanSubtotal * 0.18);
-  const totalInr = cleanSubtotal + gstInr;
-  const maxSeq = getInvoiceStore().reduce((max, item) => {
-    const match = /\/(\d+)/.exec(item.invoiceNumber);
-    return match ? Math.max(max, Number(match[1])) : max;
-  }, 19);
-  const seq = String(Math.max(maxSeq + 1, getInvoiceStore().length + 20)).padStart(3, "0");
+  const gstRatePct =
+    input.gstRatePct !== undefined && input.gstRatePct !== null && String(input.gstRatePct).trim() !== ""
+      ? Number(input.gstRatePct)
+      : 18;
+  const gstCalc = calculateIndiaGstBreakdown({
+    subtotalInr: Math.round(subtotalInr),
+    gstRatePct,
+    placeOfSupplyState:
+      typeof input.placeOfSupplyState === "string" ? input.placeOfSupplyState : undefined,
+    buyerGstin:
+      typeof input.buyerGstin === "string" ? input.buyerGstin : undefined,
+    sacCode: typeof input.sacCode === "string" ? input.sacCode : undefined,
+  });
+  if (!gstCalc.ok) {
+    return gstCalc;
+  }
+
+  const maxSeq =
+    typeof input.nextSequenceHint === "number" && input.nextSequenceHint > 0
+      ? input.nextSequenceHint
+      : getInvoiceStore().reduce((max, item) => {
+          const match = /\/(\d+)/.exec(item.invoiceNumber);
+          return match ? Math.max(max, Number(match[1])) : max;
+        }, 19) + 1;
+  const seq = String(Math.max(maxSeq, getInvoiceStore().length + 20)).padStart(3, "0");
 
   const record: InvoiceRecord = {
     id: nextEntityId("inv"),
@@ -1632,28 +1866,39 @@ export function createInvoice(input: {
     ...(organizationId ? { organizationId } : {}),
     clientOrganization,
     serviceDescription,
-    subtotalInr: cleanSubtotal,
-    gstInr,
-    totalInr,
+    sacCode: gstCalc.data.sacCode,
+    sellerState: gstCalc.data.sellerState,
+    placeOfSupplyState: gstCalc.data.placeOfSupplyState,
+    ...(gstCalc.data.buyerGstin ? { buyerGstin: gstCalc.data.buyerGstin } : {}),
+    gstRatePct: gstCalc.data.gstRatePct,
+    cgstInr: gstCalc.data.cgstInr,
+    sgstInr: gstCalc.data.sgstInr,
+    igstInr: gstCalc.data.igstInr,
+    taxRegime: gstCalc.data.taxRegime,
+    subtotalInr: gstCalc.data.subtotalInr,
+    gstInr: gstCalc.data.gstInr,
+    totalInr: gstCalc.data.totalInr,
     dueDate,
     paymentReference: "",
     status: "Issued",
     issuedAt: new Date().toISOString().slice(0, 10),
   };
 
-  getInvoiceStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getInvoiceStore().unshift(record);
+  }
   appendAuditLog(
     "Admin Governance",
     "INVOICE_ISSUED",
     record.invoiceNumber,
-    `Issued GST invoice INR ${record.totalInr} to ${record.clientOrganization}.`,
+    `Issued GST (${record.taxRegime === "INTER_STATE" ? `IGST ${record.gstRatePct}%` : `CGST+SGST ${record.gstRatePct}%`}) invoice INR ${record.totalInr} to ${record.clientOrganization}.`,
   );
   dispatchNotificationEvent({
     eventType: "INVOICE_ISSUED",
     category: "PAYROLL_FINANCE",
     priority: "high",
     title: `GST Invoice ${record.invoiceNumber} Issued`,
-    message: `INR ${record.totalInr.toLocaleString("en-IN")} (incl. 18% GST) due on ${record.dueDate}.`,
+    message: `INR ${record.totalInr.toLocaleString("en-IN")} (incl. ${record.gstRatePct}% GST · ${record.taxRegime === "INTER_STATE" ? "IGST" : "CGST+SGST"}) due on ${record.dueDate}.`,
     relatedRef: record.invoiceNumber,
     recipientRole: "employer",
     ...(record.organizationId ? { recipientOrgId: record.organizationId } : {}),
@@ -1668,8 +1913,14 @@ export function createInvoice(input: {
 export function updateInvoice(
   id: string,
   updates: { status?: InvoiceStatus; paymentReference?: string },
+  targetOverride?: InvoiceRecord | null,
 ): InvoiceRecord | null {
-  const target = getInvoiceStore().find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getInvoiceStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   if (updates.status) target.status = updates.status;
   if (typeof updates.paymentReference === "string") {
@@ -1714,6 +1965,7 @@ export function createSupportTicket(input: {
   category?: unknown;
   subject?: unknown;
   message?: unknown;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: SupportTicketRecord } | { ok: false; error: string } {
   const requesterName =
     typeof input.requesterName === "string" ? input.requesterName.trim() : "";
@@ -1762,7 +2014,9 @@ export function createSupportTicket(input: {
     createdAt: new Date().toISOString(),
   };
 
-  getSupportStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getSupportStore().unshift(record);
+  }
   appendAuditLog(
     record.requesterRole,
     "SUPPORT_TICKET_OPENED",
@@ -1775,8 +2029,14 @@ export function createSupportTicket(input: {
 export function updateSupportTicket(
   id: string,
   updates: { status?: SupportTicketStatus; staffReply?: string },
+  targetOverride?: SupportTicketRecord | null,
 ): SupportTicketRecord | null {
-  const target = getSupportStore().find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getSupportStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   if (updates.status) target.status = updates.status;
   if (typeof updates.staffReply === "string") {
@@ -1816,6 +2076,7 @@ export function createTrainingRegistration(input: {
   learnerEmail?: unknown;
   learnerPhone?: unknown;
   city?: unknown;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: TrainingRegistrationRecord } | { ok: false; error: string } {
   const programmeId =
     typeof input.programmeId === "string" ? input.programmeId.trim() : "";
@@ -1858,7 +2119,9 @@ export function createTrainingRegistration(input: {
     submittedAt: new Date().toISOString(),
   };
 
-  getTrainingRegStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getTrainingRegStore().unshift(record);
+  }
   appendAuditLog(
     "Training Intake",
     "TRAINING_REGISTERED",
@@ -1871,8 +2134,14 @@ export function createTrainingRegistration(input: {
 export function updateTrainingRegistrationStatus(
   id: string,
   status: TrainingRegistrationStatus,
+  targetOverride?: TrainingRegistrationRecord | null,
 ): TrainingRegistrationRecord | null {
-  const target = getTrainingRegStore().find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getTrainingRegStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   target.status = status;
   appendAuditLog(
@@ -1907,6 +2176,7 @@ export function createPartnerReferral(input: {
   region?: unknown;
   referredEntity?: unknown;
   commissionModel?: unknown;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: PartnerReferralRecord } | { ok: false; error: string } {
   const partnerName =
     typeof input.partnerName === "string" ? input.partnerName.trim() : "";
@@ -1945,7 +2215,9 @@ export function createPartnerReferral(input: {
     createdAt: new Date().toISOString(),
   };
 
-  getPartnerStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getPartnerStore().unshift(record);
+  }
   appendAuditLog(
     "Partner Portal",
     "PARTNER_REFERRAL_LOGGED",
@@ -1958,8 +2230,14 @@ export function createPartnerReferral(input: {
 export function updatePartnerStatus(
   id: string,
   status: PartnerStatus,
+  targetOverride?: PartnerReferralRecord | null,
 ): PartnerReferralRecord | null {
-  const target = getPartnerStore().find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getPartnerStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
   target.status = status;
   appendAuditLog(
@@ -2000,16 +2278,21 @@ const ALLOWED_BLOG_STATUSES: readonly BlogArticleStatus[] = [
   "archived",
 ];
 
-function slugifyBlogTitle(title: string): string {
+function slugifyBlogTitle(
+  title: string,
+  existingSlugsOverride?: readonly string[],
+): string {
   const base = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 72);
-  const store = getBlogStore();
+  const existing = existingSlugsOverride
+    ? new Set(existingSlugsOverride)
+    : new Set(getBlogStore().map((item) => item.slug));
   let candidate = base || `insight-${Date.now()}`;
   let counter = 2;
-  while (store.some((item) => item.slug === candidate)) {
+  while (existing.has(candidate)) {
     candidate = `${base}-${counter}`;
     counter += 1;
   }
@@ -2081,6 +2364,8 @@ export function createBlogArticle(input: {
   authorRole?: unknown;
   status?: unknown;
   featured?: unknown;
+  existingSlugsOverride?: readonly string[];
+  skipStoreInsert?: boolean;
 }): { ok: true; record: BlogArticleRecord } | { ok: false; error: string } {
   const title = typeof input.title === "string" ? input.title.trim() : "";
   const category =
@@ -2137,7 +2422,7 @@ export function createBlogArticle(input: {
 
   const record: BlogArticleRecord = {
     id: nextEntityId("blog"),
-    slug: slugifyBlogTitle(title),
+    slug: slugifyBlogTitle(title, input.existingSlugsOverride),
     title,
     category,
     summary,
@@ -2152,7 +2437,9 @@ export function createBlogArticle(input: {
     updatedAt: nowIso,
   };
 
-  getBlogStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getBlogStore().unshift(record);
+  }
   appendAuditLog(
     "Staff Editor",
     "BLOG_CREATED",
@@ -2167,9 +2454,15 @@ export function updateBlogArticleStatus(
   id: string,
   status: BlogArticleStatus,
   actorLabel = "Staff Editor",
+  targetOverride?: BlogArticleRecord | null,
 ): BlogArticleRecord | null {
   if (!ALLOWED_BLOG_STATUSES.includes(status)) return null;
-  const target = getBlogStore().find((article) => article.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getBlogStore().find((article) => article.id === id) ?? null;
   if (!target) return null;
   target.status = status;
   target.updatedAt = new Date().toISOString();
@@ -2242,17 +2535,20 @@ export function listLeaveRequests(): LeaveRequestRecord[] {
   return [...getLeaveStore()];
 }
 
-export function summarizeAssignmentAttendance(
-  assignmentId: string,
-  periodLabel = "December 2026",
-  payableDays = 26,
-): AssignmentAttendanceSummary {
-  const cleanPayable = Math.min(31, Math.max(1, Math.round(payableDays)));
+export function summarizeAttendanceEntries(input: {
+  assignmentId: string;
+  periodLabel?: string;
+  payableDays?: number;
+  attendanceEntries: readonly AttendanceLedgerRecord[];
+  leaveEntries: readonly LeaveRequestRecord[];
+}): AssignmentAttendanceSummary {
+  const periodLabel = input.periodLabel ?? "December 2026";
+  const cleanPayable = Math.min(31, Math.max(1, Math.round(input.payableDays ?? 26)));
   const normalizedPeriod = periodLabel.trim().toLowerCase();
 
-  const matchingAttendance = getAttendanceStore().filter(
+  const matchingAttendance = input.attendanceEntries.filter(
     (entry) =>
-      entry.assignmentId === assignmentId &&
+      entry.assignmentId === input.assignmentId &&
       entry.periodLabel.trim().toLowerCase() === normalizedPeriod,
   );
 
@@ -2264,8 +2560,8 @@ export function summarizeAssignmentAttendance(
 
   let approvedPaidLeaveDays = 0;
   let unpaidLeaveDays = 0;
-  for (const leave of getLeaveStore()) {
-    if (leave.assignmentId !== assignmentId || leave.status !== "Approved") continue;
+  for (const leave of input.leaveEntries) {
+    if (leave.assignmentId !== input.assignmentId || leave.status !== "Approved") continue;
     const leavePeriod = formatPeriodLabelFromIsoDate(leave.startDate).toLowerCase();
     if (leavePeriod !== normalizedPeriod) continue;
     if (leave.leaveType === "Unpaid Leave") {
@@ -2281,7 +2577,7 @@ export function summarizeAssignmentAttendance(
   );
 
   return {
-    assignmentId,
+    assignmentId: input.assignmentId,
     periodLabel,
     payableDays: cleanPayable,
     presentUnits,
@@ -2290,6 +2586,20 @@ export function summarizeAssignmentAttendance(
     recordedEntries: matchingAttendance.length,
     effectivePayablePresentDays,
   };
+}
+
+export function summarizeAssignmentAttendance(
+  assignmentId: string,
+  periodLabel = "December 2026",
+  payableDays = 26,
+): AssignmentAttendanceSummary {
+  return summarizeAttendanceEntries({
+    assignmentId,
+    periodLabel,
+    payableDays,
+    attendanceEntries: getAttendanceStore(),
+    leaveEntries: getLeaveStore(),
+  });
 }
 
 export function listAttendanceSummaries(
@@ -2308,10 +2618,15 @@ export function recordAttendanceEntry(input: {
   source?: unknown;
   note?: unknown;
   reviewedBy?: string;
+  assignmentOverride?: StaffingAssignmentRecord | null;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: AttendanceLedgerRecord } | { ok: false; error: string } {
   const assignmentId =
     typeof input.assignmentId === "string" ? input.assignmentId.trim() : "";
-  const assignment = getAssignmentStore().find((a) => a.id === assignmentId);
+  const assignment =
+    input.assignmentOverride !== undefined
+      ? input.assignmentOverride ?? undefined
+      : getAssignmentStore().find((a) => a.id === assignmentId);
   if (!assignment) {
     return { ok: false, error: "Select a valid staffing assignment." };
   }
@@ -2356,7 +2671,9 @@ export function recordAttendanceEntry(input: {
     updatedAt: new Date().toISOString(),
   };
 
-  getAttendanceStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getAttendanceStore().unshift(record);
+  }
   appendAuditLog(
     reviewedBy,
     "ATTENDANCE_LOGGED",
@@ -2370,9 +2687,15 @@ export function updateAttendanceEntryStatus(
   id: string,
   status: AttendanceRecordStatus,
   reviewedBy = "YCS Payroll Operations",
+  targetOverride?: AttendanceLedgerRecord | null,
 ): AttendanceLedgerRecord | null {
   if (!ALLOWED_ATTENDANCE_STATUSES.includes(status)) return null;
-  const target = getAttendanceStore().find((item) => item.id === id);
+  const target =
+    targetOverride !== undefined
+      ? targetOverride
+        ? { ...targetOverride }
+        : null
+      : getAttendanceStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
 
   target.status = status;
@@ -2396,10 +2719,15 @@ export function createLeaveRequest(input: {
   endDate?: unknown;
   daysRequested?: unknown;
   reasonSummary?: unknown;
+  assignmentOverride?: StaffingAssignmentRecord | null;
+  skipStoreInsert?: boolean;
 }): { ok: true; record: LeaveRequestRecord } | { ok: false; error: string } {
   const assignmentId =
     typeof input.assignmentId === "string" ? input.assignmentId.trim() : "";
-  const assignment = getAssignmentStore().find((a) => a.id === assignmentId);
+  const assignment =
+    input.assignmentOverride !== undefined
+      ? input.assignmentOverride ?? undefined
+      : getAssignmentStore().find((a) => a.id === assignmentId);
   if (!assignment) {
     return { ok: false, error: "Select a valid staffing assignment." };
   }
@@ -2461,7 +2789,9 @@ export function createLeaveRequest(input: {
     createdAt: new Date().toISOString(),
   };
 
-  getLeaveStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getLeaveStore().unshift(record);
+  }
   appendAuditLog(
     "Workforce Leave Desk",
     "LEAVE_SUBMITTED",
@@ -2486,9 +2816,21 @@ export function updateLeaveRequestStatus(
   id: string,
   status: LeaveRequestStatus,
   reviewedBy = "YCS Staff Coordinator",
+  overrides?: {
+    target?: LeaveRequestRecord | null;
+    lockedPayroll?: PayrollRecord | null;
+    existingAttendanceOnDate?: boolean;
+    skipStoreInsert?: boolean;
+    onAttendanceCreated?: (att: AttendanceLedgerRecord) => void;
+  },
 ): LeaveRequestRecord | null {
   if (!ALLOWED_LEAVE_STATUSES.includes(status)) return null;
-  const target = getLeaveStore().find((item) => item.id === id);
+  const target =
+    overrides && "target" in overrides
+      ? overrides.target
+        ? { ...overrides.target }
+        : null
+      : getLeaveStore().find((item) => item.id === id) ?? null;
   if (!target) return null;
 
   target.status = status;
@@ -2496,22 +2838,30 @@ export function updateLeaveRequestStatus(
   target.reviewedAt = new Date().toISOString();
 
   const periodLabel = formatPeriodLabelFromIsoDate(target.startDate);
-  const lockedPayroll = getPayrollStore().find(
-    (run) =>
-      run.assignmentId === target.assignmentId &&
-      run.periodLabel.toLowerCase() === periodLabel.toLowerCase() &&
-      run.status === "Approved",
-  );
+  const lockedPayroll =
+    overrides && "lockedPayroll" in overrides
+      ? overrides.lockedPayroll ?? undefined
+      : getPayrollStore().find(
+          (run) =>
+            run.assignmentId === target.assignmentId &&
+            run.periodLabel.toLowerCase() === periodLabel.toLowerCase() &&
+            run.status === "Approved",
+        );
 
   if (status === "Approved") {
-    const existingEntry = getAttendanceStore().find(
-      (att) =>
-        att.assignmentId === target.assignmentId &&
-        att.workDate === target.startDate &&
-        att.status === "On Leave",
-    );
+    const existingEntry =
+      overrides?.existingAttendanceOnDate !== undefined
+        ? overrides.existingAttendanceOnDate
+        : Boolean(
+            getAttendanceStore().find(
+              (att) =>
+                att.assignmentId === target.assignmentId &&
+                att.workDate === target.startDate &&
+                att.status === "On Leave",
+            ),
+          );
     if (!existingEntry) {
-      getAttendanceStore().unshift({
+      const createdAttendance: AttendanceLedgerRecord = {
         id: nextEntityId("att-lv"),
         referenceCode: nextReferenceCode("YCS-ATT"),
         assignmentId: target.assignmentId,
@@ -2526,7 +2876,11 @@ export function updateLeaveRequestStatus(
         note: `${target.leaveType} approved (${target.daysRequested}d via ${target.referenceCode}).`,
         reviewedBy,
         updatedAt: target.reviewedAt,
-      });
+      };
+      if (!overrides?.skipStoreInsert) {
+        getAttendanceStore().unshift(createdAttendance);
+      }
+      overrides?.onAttendanceCreated?.(createdAttendance);
     }
   }
 
@@ -3236,6 +3590,7 @@ export function createDocumentRecord(input: {
   storageMode: "supabase_signed" | "server_verified_vault";
   contentBase64?: string;
   actorRoleLabel: string;
+  skipStoreInsert?: boolean;
 }): DocumentRecord {
   const organizationId = input.organizationId?.trim() || undefined;
   const doc: DocumentRecord = {
@@ -3256,7 +3611,9 @@ export function createDocumentRecord(input: {
     uploadedAt: new Date().toISOString(),
   };
 
-  getDocumentStore().unshift(doc);
+  if (!input.skipStoreInsert) {
+    getDocumentStore().unshift(doc);
+  }
   if (input.contentBase64) {
     getDocumentBlobStore()[doc.id] = {
       base64: input.contentBase64,
@@ -3275,12 +3632,18 @@ export function createDocumentRecord(input: {
   return { ...doc };
 }
 
-export function getStoredDocumentPayload(documentId: string): {
+export function getStoredDocumentPayload(
+  documentId: string,
+  docOverride?: DocumentRecord | null,
+): {
   buffer: Buffer;
   mimeType: string;
   fileName: string;
 } | null {
-  const doc = getDocumentStore().find((item) => item.id === documentId);
+  const doc =
+    docOverride !== undefined
+      ? docOverride ?? undefined
+      : getDocumentStore().find((item) => item.id === documentId);
   if (!doc) return null;
 
   const blob = getDocumentBlobStore()[documentId];
@@ -3315,21 +3678,26 @@ export function getStoredDocumentPayload(documentId: string): {
 export function deleteDocumentRecord(
   scope: SearchSessionScope,
   documentId: string,
-): { deleted: boolean; error?: string } {
+  targetOverride?: DocumentRecord | null,
+): { deleted: boolean; error?: string; target?: DocumentRecord } {
   const store = getDocumentStore();
-  const idx = store.findIndex((item) => item.id === documentId);
-  if (idx === -1) {
+  const idx =
+    targetOverride !== undefined ? -1 : store.findIndex((item) => item.id === documentId);
+  const target =
+    targetOverride !== undefined ? targetOverride : idx !== -1 ? store[idx] : null;
+  if (!target) {
     return { deleted: false, error: "Document not found." };
   }
 
-  const target = store[idx];
   const isOwner = target.ownerEmail.toLowerCase() === scope.email.trim().toLowerCase();
   const isPrivileged = scope.role === "staff" || scope.role === "admin";
   if (!isOwner && !isPrivileged) {
     return { deleted: false, error: "Only the document owner or operations staff can delete this document." };
   }
 
-  store.splice(idx, 1);
+  if (idx !== -1) {
+    store.splice(idx, 1);
+  }
   delete getDocumentBlobStore()[documentId];
 
   appendAuditLog(
@@ -3339,7 +3707,7 @@ export function deleteDocumentRecord(
     `Removed private document ${target.fileName} from ${target.bucket}.`,
   );
 
-  return { deleted: true };
+  return { deleted: true, target: { ...target } };
 }
 
 /* ==================== RAZORPAY INR PAYMENT ORDERS & WEBHOOK RECONCILIATION ==================== */
@@ -3376,6 +3744,7 @@ export function createPaymentOrderForInvoice(input: {
   amountPaise: number;
   receipt: string;
   mode: "live_api" | "sandbox_preview";
+  skipStoreInsert?: boolean;
 }): PaymentOrderRecord {
   const record: PaymentOrderRecord = {
     id: nextEntityId("payord"),
@@ -3393,7 +3762,9 @@ export function createPaymentOrderForInvoice(input: {
     createdAt: new Date().toISOString(),
   };
 
-  getPaymentOrderStore().unshift(record);
+  if (!input.skipStoreInsert) {
+    getPaymentOrderStore().unshift(record);
+  }
 
   appendAuditLog(
     "Employer / Billing",

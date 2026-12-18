@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { BlogDirectory } from "@/components/blog-directory";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
+import { dbListBlogArticles } from "@/lib/database/scoped-queries";
 import { listBlogArticles } from "@/modules/platform/store";
 
 export const dynamic = "force-dynamic";
@@ -15,8 +15,10 @@ export const metadata: Metadata = {
 };
 
 export default async function BlogIndexPage() {
-  await hydrateDomainsFromPostgres(["blog"]);
-  const publishedArticles = listBlogArticles({ includeUnpublished: false });
+  const dbRes = await dbListBlogArticles({ includeUnpublished: false });
+  const publishedArticles = dbRes.configured
+    ? dbRes.articles
+    : listBlogArticles({ includeUnpublished: false });
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--ycs-color-ivory)]">

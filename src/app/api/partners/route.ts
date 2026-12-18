@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireVerifiedSession } from "@/lib/auth/session-auth";
 import {
+  dbGetPartnerById,
+  dbListPartners,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
@@ -30,7 +34,10 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
 
   try {
-    await hydrateDomainsFromPostgres(["partners"]);
+    const dbRes = await dbListPartners();
+    if (dbRes.configured) {
+      return NextResponse.json({ partners: dbRes.partners });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -52,8 +59,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   const snapshot = captureWorkspaceSnapshot(["partners", "auditLogs"]);
-  const result = createPartnerReferral(body);
+  const result = createPartnerReferral({
+    ...body,
+    ...(dbConfigured ? { skipStoreInsert: true } : {}),
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -95,14 +112,19 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let targetOverride:
+    | Awaited<ReturnType<typeof dbGetPartnerById>>["partner"]
+    | undefined;
   try {
-    await hydrateDomainsFromPostgres(["partners"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetPartnerById(id)).partner;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
   const snapshot = captureWorkspaceSnapshot(["partners", "auditLogs"]);
-  const updated = updatePartnerStatus(id, status);
+  const updated = updatePartnerStatus(id, status, targetOverride);
   if (!updated) {
     return NextResponse.json({ error: "Partner record not found." }, { status: 404 });
   }

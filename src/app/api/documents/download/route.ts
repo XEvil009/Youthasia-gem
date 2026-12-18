@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  databaseErrorResponse,
-  hydrateDomainsFromPostgres,
-} from "@/lib/database/ycs-repository";
+import { dbGetDocumentById } from "@/lib/database/scoped-queries";
+import { databaseErrorResponse } from "@/lib/database/ycs-repository";
 import { verifySignedDownloadToken } from "@/lib/storage/private-documents";
 import { getStoredDocumentPayload } from "@/modules/platform/store";
 
@@ -16,13 +14,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  let docOverride: Awaited<ReturnType<typeof dbGetDocumentById>>["document"] | undefined;
   try {
-    await hydrateDomainsFromPostgres(["documents"]);
+    const dbRes = await dbGetDocumentById(verified.documentId);
+    if (dbRes.configured) {
+      docOverride = dbRes.document;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
-  const payload = getStoredDocumentPayload(verified.documentId);
+  const payload = getStoredDocumentPayload(verified.documentId, docOverride);
   if (!payload) {
     return NextResponse.json({ error: "Document payload not found." }, { status: 404 });
   }

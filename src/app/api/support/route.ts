@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hasAllowedRole, requireVerifiedSession } from "@/lib/auth/session-auth";
+import {
+  hasAllowedRole,
+  requireVerifiedSession,
+  type SessionPayload,
+} from "@/lib/auth/session-auth";
+import {
+  dbGetSupportTicketById,
+  dbListScopedSupportTickets,
+} from "@/lib/database/scoped-queries";
 import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
@@ -15,7 +23,10 @@ import {
   restoreWorkspaceSnapshot,
   updateSupportTicket,
 } from "@/modules/platform/store";
-import type { SupportTicketStatus } from "@/modules/platform/types";
+import type {
+  SearchSessionScope,
+  SupportTicketStatus,
+} from "@/modules/platform/types";
 
 const ALLOWED_STATUSES: readonly SupportTicketStatus[] = [
   "Open",
@@ -23,13 +34,29 @@ const ALLOWED_STATUSES: readonly SupportTicketStatus[] = [
   "Resolved",
 ];
 
+function toSessionScope(session: SessionPayload): SearchSessionScope {
+  return {
+    userId: session.sub,
+    email: session.email,
+    role: session.role,
+    accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
+    organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
+  };
+}
+
 export async function GET(request: NextRequest) {
   const auth = await requireVerifiedSession(request);
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
   try {
-    await hydrateDomainsFromPostgres(["support"]);
+    const dbRes = await dbListScopedSupportTickets(toSessionScope(session));
+    if (dbRes.configured) {
+      return NextResponse.json({ tickets: dbRes.tickets });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -41,7 +68,7 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     tickets: allTickets.filter(
-      (ticket) => ticket.requesterEmail.toLowerCase() === session.email,
+      (ticket) => ticket.requesterEmail.toLowerCase() === session.email.toLowerCase(),
     ),
   });
 }
@@ -56,6 +83,13 @@ export async function POST(request: NextRequest) {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  }
+
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
   }
 
   const derivedRole =
@@ -74,6 +108,7 @@ export async function POST(request: NextRequest) {
         ? body.requesterName
         : session.fullName,
     requesterRole: derivedRole,
+    ...(dbConfigured ? { skipStoreInsert: true } : {}),
   });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
@@ -124,8 +159,13 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let targetOverride:
+    | Awaited<ReturnType<typeof dbGetSupportTicketById>>["ticket"]
+    | undefined;
   try {
-    await hydrateDomainsFromPostgres(["support", "notification_prefs"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetSupportTicketById(id)).ticket;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -136,7 +176,7 @@ export async function PATCH(request: NextRequest) {
     "notifications",
     "outboxEvents",
   ]);
-  const updated = updateSupportTicket(id, { status, staffReply });
+  const updated = updateSupportTicket(id, { status, staffReply }, targetOverride);
   if (!updated) {
     return NextResponse.json({ error: "Support ticket not found." }, { status: 404 });
   }

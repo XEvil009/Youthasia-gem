@@ -5,8 +5,15 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbFindOrganizationById,
+  dbGetDocumentById,
+  dbGetScopedDocumentById,
+  dbListScopedDocuments,
+  dbResolveActiveEmployerOrgIds,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
@@ -52,41 +59,43 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
-  try {
-    await hydrateDomainsFromPostgres(
-      session.role === "employer"
-        ? ["documents", "applications", "organizations"]
-        : ["documents"],
-    );
-  } catch (error) {
-    return databaseErrorResponse(error);
-  }
-
   const scope = toSessionScope(session);
   const signedId = request.nextUrl.searchParams.get("signedId")?.trim() ?? "";
 
-  if (signedId) {
-    const doc = getScopedDocumentById(scope, signedId);
-    if (!doc) {
-      return NextResponse.json(
-        { error: "Document not found or access denied." },
-        { status: 404 },
-      );
+  try {
+    const dbConfigured = await isDatabaseConfigured();
+    if (signedId) {
+      const doc = dbConfigured
+        ? (await dbGetScopedDocumentById(scope, signedId)).document
+        : getScopedDocumentById(scope, signedId);
+      if (!doc) {
+        return NextResponse.json(
+          { error: "Document not found or access denied." },
+          { status: 404 },
+        );
+      }
+
+      const signedUrl = await createPrivateSignedDownloadUrl({
+        documentId: doc.id,
+        bucket: doc.bucket,
+        objectKey: doc.objectKey,
+        storageMode: doc.storageMode,
+        requesterEmail: session.email,
+      });
+
+      return NextResponse.json({
+        signedUrl,
+        expiresInSeconds: 300,
+        document: doc,
+      });
     }
 
-    const signedUrl = await createPrivateSignedDownloadUrl({
-      documentId: doc.id,
-      bucket: doc.bucket,
-      objectKey: doc.objectKey,
-      storageMode: doc.storageMode,
-      requesterEmail: session.email,
-    });
-
-    return NextResponse.json({
-      signedUrl,
-      expiresInSeconds: 300,
-      document: doc,
-    });
+    if (dbConfigured) {
+      const dbDocs = await dbListScopedDocuments(scope);
+      return NextResponse.json({ documents: dbDocs.documents });
+    }
+  } catch (error) {
+    return databaseErrorResponse(error);
   }
 
   return NextResponse.json({
@@ -107,18 +116,22 @@ export async function POST(request: NextRequest) {
   }
 
   const scope = toSessionScope(session);
-  if (session.role === "employer") {
-    try {
-      await hydrateDomainsFromPostgres(["organizations"]);
-    } catch (error) {
-      return databaseErrorResponse(error);
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+    if (session.role === "employer") {
+      const hasOrgAccess = dbConfigured
+        ? (await dbResolveActiveEmployerOrgIds(scope)).length > 0
+        : getActiveEmployerOrganizationIds(scope).size > 0;
+      if (!hasOrgAccess) {
+        return NextResponse.json(
+          { error: "Employer verification is required before uploading compliance contracts." },
+          { status: 403 },
+        );
+      }
     }
-    if (getActiveEmployerOrganizationIds(scope).size === 0) {
-      return NextResponse.json(
-        { error: "Employer verification is required before uploading compliance contracts." },
-        { status: 403 },
-      );
-    }
+  } catch (error) {
+    return databaseErrorResponse(error);
   }
 
   const contentType = request.headers.get("content-type") ?? "";
@@ -220,8 +233,9 @@ export async function POST(request: NextRequest) {
   if (hasAllowedRole(session, ["staff", "admin"]) && requestedOrganizationId) {
     boundOrganizationId = requestedOrganizationId;
     try {
-      await hydrateDomainsFromPostgres(["organizations"]);
-      const matchedOrg = getOrganizationById(requestedOrganizationId);
+      const matchedOrg = dbConfigured
+        ? (await dbFindOrganizationById(requestedOrganizationId)).organization
+        : getOrganizationById(requestedOrganizationId);
       if (matchedOrg) {
         boundOrganizationName = matchedOrg.displayName;
       }
@@ -246,6 +260,7 @@ export async function POST(request: NextRequest) {
     storageMode: stored.storageMode,
     contentBase64: stored.contentBase64,
     actorRoleLabel,
+    skipStoreInsert: dbConfigured,
   });
 
   try {
@@ -281,14 +296,17 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: "Valid document id is required." }, { status: 400 });
   }
 
+  let targetOverride: Awaited<ReturnType<typeof dbGetDocumentById>>["document"] | undefined;
   try {
-    await hydrateDomainsFromPostgres(["documents"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetDocumentById(docId)).document;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
   const snapshot = captureWorkspaceSnapshot(["documents", "auditLogs"]);
-  const result = deleteDocumentRecord(toSessionScope(session), docId);
+  const result = deleteDocumentRecord(toSessionScope(session), docId, targetOverride);
   if (!result.deleted) {
     return NextResponse.json(
       { error: result.error ?? "Document removal failed." },

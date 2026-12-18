@@ -4,8 +4,12 @@ import {
   resolveRequestSession,
 } from "@/lib/auth/session-auth";
 import {
+  dbGetEnquiryById,
+  dbListEnquiries,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   isDatabasePersistenceError,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
@@ -41,7 +45,10 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
 
   try {
-    await hydrateDomainsFromPostgres(["enquiries"]);
+    const dbRes = await dbListEnquiries();
+    if (dbRes.configured) {
+      return NextResponse.json({ enquiries: dbRes.enquiries });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -95,13 +102,23 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   const snapshot = captureWorkspaceSnapshot([
     "enquiries",
     "auditLogs",
     "notifications",
     "outboxEvents",
   ]);
-  const result = createEnquiry(body);
+  const result = createEnquiry({
+    ...body,
+    ...(dbConfigured ? { skipStoreInsert: true } : {}),
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -172,13 +189,17 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let dbConfigured = false;
+  let existing: Awaited<ReturnType<typeof dbGetEnquiryById>>["enquiry"] = null;
   try {
-    await hydrateDomainsFromPostgres(["enquiries"]);
+    dbConfigured = await isDatabaseConfigured();
+    existing = dbConfigured
+      ? (await dbGetEnquiryById(id)).enquiry
+      : listEnquiries().find((item) => item.id === id) ?? null;
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
-  const existing = listEnquiries().find((item) => item.id === id);
   const previousStatus = existing?.status;
 
   const snapshot = captureWorkspaceSnapshot([
@@ -187,7 +208,11 @@ export async function PATCH(request: NextRequest) {
     "notifications",
     "outboxEvents",
   ]);
-  const updated = updateEnquiryStatus(id, status);
+  const updated = updateEnquiryStatus(
+    id,
+    status,
+    dbConfigured ? existing : undefined,
+  );
   if (!updated) {
     return NextResponse.json({ error: "Enquiry not found." }, { status: 404 });
   }

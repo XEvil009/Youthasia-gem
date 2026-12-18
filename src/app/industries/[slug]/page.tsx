@@ -4,7 +4,7 @@ import type { Metadata } from "next";
 import { ArrowRightIcon } from "@/components/icons";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
+import { dbListJobs } from "@/lib/database/scoped-queries";
 import { YCS_INDUSTRIES } from "@/modules/platform/data";
 import { formatJobCompensation } from "@/modules/platform/salary";
 import { listJobs } from "@/modules/platform/store";
@@ -40,9 +40,12 @@ export default async function IndustryDetailPage({
     notFound();
   }
 
-  await hydrateDomainsFromPostgres(["jobs"]);
-  const sectorJobs = listJobs().filter(
-    (job) => job.status === "Published" && job.industry === industry.name,
+  const dbRes = await dbListJobs({ includeUnpublished: false });
+  const publishedJobs = dbRes.configured
+    ? dbRes.jobs
+    : listJobs().filter((job) => job.status === "Published");
+  const sectorJobs = publishedJobs.filter(
+    (job) => job.industry === industry.name,
   );
 
   return (

@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { ArrowRightIcon, CheckIcon } from "@/components/icons";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
+import { dbListJobs } from "@/lib/database/scoped-queries";
 import { listJobs } from "@/modules/platform/store";
 
 export const dynamic = "force-dynamic";
@@ -23,8 +23,10 @@ const CANDIDATE_COMMITMENTS = [
 ] as const;
 
 export default async function ForJobSeekersPage() {
-  await hydrateDomainsFromPostgres(["jobs"]);
-  const activeCount = listJobs().filter((j) => j.status === "Published").length;
+  const dbRes = await dbListJobs({ includeUnpublished: false });
+  const activeCount = dbRes.configured
+    ? dbRes.jobs.length
+    : listJobs().filter((j) => j.status === "Published").length;
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--ycs-color-ivory)]">

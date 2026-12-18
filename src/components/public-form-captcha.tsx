@@ -59,9 +59,9 @@ export function PublicFormCaptcha({
       user.accountStatus !== "pending_verification",
   );
 
-  const [mode, setMode] = useState<"loading" | "turnstile" | "challenge" | "verified_session">(
-    isVerifiedSession ? "verified_session" : "loading",
-  );
+  const [mode, setMode] = useState<
+    "loading" | "turnstile" | "challenge" | "unavailable" | "verified_session"
+  >(isVerifiedSession ? "verified_session" : "loading");
   const [siteKey, setSiteKey] = useState("");
   const [challengeToken, setChallengeToken] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -118,7 +118,7 @@ export function PublicFormCaptcha({
       const data = (await res.json()) as CaptchaChallengeResponse;
       if (!res.ok) {
         setLoadError(data.error ?? "Unable to load security verification.");
-        setMode("challenge");
+        setMode("unavailable");
         onChangeRef.current({
           captchaToken: "",
           captchaAnswer: "",
@@ -151,7 +151,13 @@ export function PublicFormCaptcha({
       }
     } catch {
       setLoadError("Unable to reach verification service. Click Refresh.");
-      setMode("challenge");
+      setMode("unavailable");
+      onChangeRef.current({
+        captchaToken: "",
+        captchaAnswer: "",
+        websiteUrl: websiteUrlRef.current,
+        ready: false,
+      });
     }
   }, [isVerifiedSession]);
 
@@ -180,7 +186,7 @@ export function PublicFormCaptcha({
         setTurnstileToken("");
         if (!res.ok) {
           setLoadError(data.error ?? "Unable to load security verification.");
-          setMode("challenge");
+          setMode("unavailable");
           onChangeRef.current({
             captchaToken: "",
             captchaAnswer: "",
@@ -214,7 +220,13 @@ export function PublicFormCaptcha({
       } catch {
         if (!active) return;
         setLoadError("Unable to reach verification service. Click Refresh.");
-        setMode("challenge");
+        setMode("unavailable");
+        onChangeRef.current({
+          captchaToken: "",
+          captchaAnswer: "",
+          websiteUrl: websiteUrlRef.current,
+          ready: false,
+        });
       }
     };
     void run();

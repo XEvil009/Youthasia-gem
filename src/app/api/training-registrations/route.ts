@@ -4,10 +4,15 @@ import {
   isEmailRegistered,
   requireVerifiedSession,
   resolveRequestSession,
+  type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbGetTrainingRegistrationById,
+  dbListScopedTrainingRegistrations,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   isDatabasePersistenceError,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
@@ -22,13 +27,29 @@ import {
   restoreWorkspaceSnapshot,
   updateTrainingRegistrationStatus,
 } from "@/modules/platform/store";
-import type { TrainingRegistrationStatus } from "@/modules/platform/types";
+import type {
+  SearchSessionScope,
+  TrainingRegistrationStatus,
+} from "@/modules/platform/types";
 
 const ALLOWED_STATUSES: readonly TrainingRegistrationStatus[] = [
   "Enquiry Logged",
   "Seat Confirmed",
   "Completed",
 ];
+
+function toSessionScope(session: SessionPayload): SearchSessionScope {
+  return {
+    userId: session.sub,
+    email: session.email,
+    role: session.role,
+    accountStatus: session.accountStatus,
+    emailVerified: session.emailVerified,
+    organizationId: session.organizationId,
+    organizationName: session.organizationName,
+    ...(session.memberships ? { organizationMemberships: session.memberships } : {}),
+  };
+}
 
 export async function GET(request: NextRequest) {
   const auth = await requireVerifiedSession(request);
@@ -40,7 +61,10 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    await hydrateDomainsFromPostgres(["training"]);
+    const dbRes = await dbListScopedTrainingRegistrations(toSessionScope(session));
+    if (dbRes.configured) {
+      return NextResponse.json({ registrations: dbRes.registrations });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -52,7 +76,7 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     registrations: allRegs.filter(
-      (reg) => reg.learnerEmail.toLowerCase() === session.email,
+      (reg) => reg.learnerEmail.toLowerCase() === session.email.toLowerCase(),
     ),
   });
 }
@@ -128,13 +152,23 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   const payload =
     session && session.role === "candidate"
       ? { ...body, learnerEmail: session.email }
       : body;
 
   const snapshot = captureWorkspaceSnapshot(["trainingRegistrations", "auditLogs"]);
-  const result = createTrainingRegistration(payload);
+  const result = createTrainingRegistration({
+    ...payload,
+    ...(dbConfigured ? { skipStoreInsert: true } : {}),
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -180,8 +214,13 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let targetOverride:
+    | Awaited<ReturnType<typeof dbGetTrainingRegistrationById>>["registration"]
+    | undefined;
   try {
-    await hydrateDomainsFromPostgres(["training", "notification_prefs"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetTrainingRegistrationById(id)).registration;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -192,7 +231,7 @@ export async function PATCH(request: NextRequest) {
     "notifications",
     "outboxEvents",
   ]);
-  const updated = updateTrainingRegistrationStatus(id, status);
+  const updated = updateTrainingRegistrationStatus(id, status, targetOverride);
   if (!updated) {
     return NextResponse.json(
       { error: "Training registration not found." },

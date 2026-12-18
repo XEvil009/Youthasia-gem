@@ -434,7 +434,13 @@ export function EmployerPortalView() {
                 </dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-[var(--ycs-color-muted)]">IGST / CGST+SGST (18%)</dt>
+                <dt className="text-[var(--ycs-color-muted)]">
+                  {checkoutInvoice.taxRegime === "INTER_STATE"
+                    ? `IGST (${checkoutInvoice.gstRatePct ?? 18}%)`
+                    : `CGST ${(checkoutInvoice.gstRatePct ?? 18) / 2}% + SGST ${(checkoutInvoice.gstRatePct ?? 18) / 2}%`}{" "}
+                  · SAC {checkoutInvoice.sacCode ?? "998519"} (
+                  {checkoutInvoice.placeOfSupplyState ?? "West Bengal"})
+                </dt>
                 <dd className="font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
                   {formatInr(checkoutInvoice.gstInr)}
                 </dd>

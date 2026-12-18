@@ -72,6 +72,10 @@ import {
   verifySupabaseBearerJwt,
 } from "@/lib/supabase/admin";
 import { createClient as createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  ProductionConfigurationError,
+  isProductionStrictMode,
+} from "@/lib/config/production-guard";
 import { getCurrentUser } from "./get-current-user";
 
 export type AuthRole = "candidate" | "employer" | "staff" | "admin";
@@ -153,9 +157,12 @@ const globalForAuth = globalThis as typeof globalThis & {
 };
 
 function getSigningSecret(): Buffer {
-  const envSecret = process.env.YCS_SESSION_SECRET;
-  if (envSecret && envSecret.trim().length >= 16) {
-    return Buffer.from(envSecret.trim(), "utf8");
+  const envSecret = process.env.YCS_SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) {
+    return Buffer.from(envSecret, "utf8");
+  }
+  if (isProductionStrictMode()) {
+    throw new ProductionConfigurationError(["YCS_SESSION_SECRET"], []);
   }
   if (!globalForAuth.__ycsAuthSecret) {
     globalForAuth.__ycsAuthSecret = randomBytes(32);
@@ -214,6 +221,9 @@ function getAppOrigin(): string {
   const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
   if (configured) {
     return configured.replace(/\/+$/, "");
+  }
+  if (isProductionStrictMode()) {
+    throw new ProductionConfigurationError(["NEXT_PUBLIC_APP_URL"], []);
   }
   return "http://localhost:3000";
 }
@@ -847,11 +857,12 @@ export async function getAuthSystemStatus(): Promise<{
 }> {
   const supabaseConfigured = isSupabaseAuthConfigured();
   const supabaseAdminConfigured = isSupabaseAdminConfigured();
+  const strictProd = isProductionStrictMode();
   const envPasscodeConfigured =
-    !supabaseConfigured && Boolean(process.env.YCS_ADMIN_PASSCODE?.trim());
+    !strictProd && !supabaseConfigured && Boolean(process.env.YCS_ADMIN_PASSCODE?.trim());
   const bootstrapTokenConfigured = Boolean(
     process.env.YCS_ADMIN_BOOTSTRAP_TOKEN?.trim() ||
-      (!supabaseConfigured && process.env.YCS_ADMIN_PASSCODE?.trim()),
+      (!strictProd && !supabaseConfigured && process.env.YCS_ADMIN_PASSCODE?.trim()),
   );
   const adminClaimed = await hasAnyAdminAccount();
 
@@ -894,9 +905,12 @@ export async function bootstrapFirstAdmin(input: {
     };
   }
 
+  const strictProd = isProductionStrictMode();
   const configuredSecret =
     process.env.YCS_ADMIN_BOOTSTRAP_TOKEN?.trim() ||
-    (!isSupabaseAuthConfigured() ? process.env.YCS_ADMIN_PASSCODE?.trim() ?? "" : "");
+    (!strictProd && !isSupabaseAuthConfigured()
+      ? (process.env.YCS_ADMIN_PASSCODE?.trim() ?? "")
+      : "");
 
   if (!configuredSecret) {
     return {
@@ -1475,7 +1489,9 @@ export async function loginWithCredentials(input: {
     };
   }
 
-  const envPasscode = process.env.YCS_ADMIN_PASSCODE?.trim() ?? "";
+  const envPasscode = isProductionStrictMode()
+    ? ""
+    : (process.env.YCS_ADMIN_PASSCODE?.trim() ?? "");
   if (envPasscode.length > 0) {
     const configuredAdminEmail = process.env.YCS_ADMIN_EMAIL?.trim().toLowerCase() ?? "";
     const existingAdminEmail = configuredAdminEmail

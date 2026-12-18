@@ -5,6 +5,10 @@ import type {
   AccountVerificationState,
   PublicAuthUser,
 } from "@/lib/auth/session-auth";
+import {
+  ALLOWED_SAC_CODES,
+  INDIAN_GST_STATES,
+} from "@/modules/platform/compliance";
 import type {
   InvoiceRecord,
   InvoiceStatus,
@@ -72,6 +76,9 @@ export function AdminGovernanceView() {
     "Recruitment Mandate Milestone & Verification Fee",
   );
   const [invSubtotal, setInvSubtotal] = useState("35000");
+  const [invPlaceOfSupply, setInvPlaceOfSupply] = useState("West Bengal");
+  const [invSacCode, setInvSacCode] = useState("998519");
+  const [invBuyerGstin, setInvBuyerGstin] = useState("");
   const [payRefDrafts, setPayRefDrafts] = useState<Record<string, string>>({});
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -170,18 +177,26 @@ export function AdminGovernanceView() {
   const handleIssueInvoice = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrorMsg(null);
+    const trimmedGstin = invBuyerGstin.trim().toUpperCase();
     const res = await createClientInvoice({
       ...(invOrgId ? { organizationId: invOrgId } : {}),
       clientOrganization: invClient,
       serviceDescription: invDesc,
       subtotalInr: Number(invSubtotal),
+      placeOfSupplyState: invPlaceOfSupply,
+      sacCode: invSacCode,
+      ...(trimmedGstin ? { buyerGstin: trimmedGstin } : {}),
     });
     if (!res.ok) {
       setErrorMsg(res.error);
       return;
     }
+    const taxLabel =
+      res.record.taxRegime === "INTER_STATE"
+        ? `IGST ${res.record.gstRatePct ?? 18}%`
+        : `CGST ${(res.record.gstRatePct ?? 18) / 2}% + SGST ${(res.record.gstRatePct ?? 18) / 2}%`;
     setNotice(
-      `Issued ${res.record.invoiceNumber} (${formatInr(res.record.totalInr)} incl. 18% GST).`,
+      `Issued ${res.record.invoiceNumber} (${formatInr(res.record.totalInr)} incl. ${taxLabel}, SAC ${res.record.sacCode ?? invSacCode}).`,
     );
   };
 
@@ -415,7 +430,7 @@ export function AdminGovernanceView() {
             Issue Client GST Invoice
           </h2>
           <p className="mt-1 text-xs text-[var(--ycs-color-muted)]">
-            Automatically computes 18% GST and issues a numbered INR invoice.
+            Computes Indian CGST+SGST (West Bengal) or IGST (inter-state) with SAC validation.
           </p>
           <form onSubmit={handleIssueInvoice} className="mt-4 space-y-3 text-xs">
             {orgDirectory.length > 0 && (
@@ -471,19 +486,76 @@ export function AdminGovernanceView() {
                 className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
               />
             </div>
-            <div>
-              <label htmlFor="inv-sub" className="block font-semibold text-[var(--ycs-color-primary)]">
-                Subtotal INR (before 18% GST)
-              </label>
-              <input
-                id="inv-sub"
-                type="number"
-                required
-                value={invSubtotal}
-                onChange={(e) => setInvSubtotal(e.target.value)}
-                className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
-              />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="inv-pos" className="block font-semibold text-[var(--ycs-color-primary)]">
+                  Place of Supply
+                </label>
+                <select
+                  id="inv-pos"
+                  value={invPlaceOfSupply}
+                  onChange={(e) => setInvPlaceOfSupply(e.target.value)}
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1.5"
+                >
+                  {INDIAN_GST_STATES.map((stateName) => (
+                    <option key={stateName} value={stateName}>
+                      {stateName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="inv-sac" className="block font-semibold text-[var(--ycs-color-primary)]">
+                  SAC Code (18%)
+                </label>
+                <select
+                  id="inv-sac"
+                  value={invSacCode}
+                  onChange={(e) => setInvSacCode(e.target.value)}
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2.5 py-1.5"
+                >
+                  {ALLOWED_SAC_CODES.map((sac) => (
+                    <option key={sac.code} value={sac.code}>
+                      {sac.code} · {sac.label.split(",")[0]}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="inv-sub" className="block font-semibold text-[var(--ycs-color-primary)]">
+                  Taxable Subtotal INR
+                </label>
+                <input
+                  id="inv-sub"
+                  type="number"
+                  required
+                  value={invSubtotal}
+                  onChange={(e) => setInvSubtotal(e.target.value)}
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
+                />
+              </div>
+              <div>
+                <label htmlFor="inv-gstin" className="block font-semibold text-[var(--ycs-color-primary)]">
+                  Buyer GSTIN (optional)
+                </label>
+                <input
+                  id="inv-gstin"
+                  type="text"
+                  maxLength={15}
+                  placeholder="19ABCDE1234F1Z5"
+                  value={invBuyerGstin}
+                  onChange={(e) => setInvBuyerGstin(e.target.value.toUpperCase())}
+                  className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5 font-mono-tabular uppercase"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] text-[var(--ycs-color-muted)]">
+              {invPlaceOfSupply === "West Bengal"
+                ? "Intra-state supply (West Bengal): splits into 9% CGST + 9% SGST."
+                : `Inter-state supply (${invPlaceOfSupply}): charges 18% IGST.`}
+            </p>
             <button
               type="submit"
               className="rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap"
@@ -515,14 +587,18 @@ export function AdminGovernanceView() {
                 {invoices.map((inv) => (
                   <tr key={inv.id}>
                     <td className="px-6 py-3 font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
-                      {inv.invoiceNumber}
+                      <span className="block">{inv.invoiceNumber}</span>
+                      <span className="block text-[11px] font-normal text-[var(--ycs-color-muted)]">
+                        SAC {inv.sacCode ?? "998519"} ·{" "}
+                        {inv.taxRegime === "INTER_STATE" ? "IGST" : "CGST+SGST"}
+                      </span>
                     </td>
                     <td className="px-4 py-3">
                       <span className="block font-medium text-[var(--ycs-color-primary)]">
                         {inv.clientOrganization}
                       </span>
                       <span className="text-[var(--ycs-color-muted)]">
-                        Due {inv.dueDate}
+                        Due {inv.dueDate} · {inv.placeOfSupplyState ?? "West Bengal"}
                         {inv.organizationId ? ` · ${inv.organizationId}` : ""}
                       </span>
                     </td>

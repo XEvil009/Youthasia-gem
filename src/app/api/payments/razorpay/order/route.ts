@@ -5,8 +5,13 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbGetInvoiceById,
+  dbListScopedPaymentOrders,
+  dbResolveActiveEmployerOrgIds,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import { createRazorpayGatewayOrder } from "@/lib/payments/razorpay";
@@ -44,17 +49,18 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Forbidden." }, { status: 403 });
   }
 
+  const scope = toSessionScope(session);
+
   try {
-    await hydrateDomainsFromPostgres(
-      session.role === "employer"
-        ? ["payment_orders", "organizations"]
-        : ["payment_orders"],
-    );
+    const dbResult = await dbListScopedPaymentOrders(scope);
+    if (dbResult.configured) {
+      return NextResponse.json({ paymentOrders: dbResult.paymentOrders });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
-  const orders = listScopedPaymentOrders(toSessionScope(session));
+  const orders = listScopedPaymentOrders(scope);
   return NextResponse.json({ paymentOrders: orders });
 }
 
@@ -89,38 +95,69 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Valid invoiceId is required." }, { status: 400 });
   }
 
+  const scope = toSessionScope(session);
+  let dbConfigured = false;
+  let invoice: ReturnType<typeof getInvoiceById> = null;
+
   try {
-    await hydrateDomainsFromPostgres(
-      isPrivileged ? ["invoices"] : ["invoices", "organizations"],
-    );
+    dbConfigured = await isDatabaseConfigured();
+    if (dbConfigured) {
+      const [invRes, activeOrgIds] = await Promise.all([
+        dbGetInvoiceById(invoiceId),
+        !isPrivileged ? dbResolveActiveEmployerOrgIds(scope) : Promise.resolve([]),
+      ]);
+
+      if (!isPrivileged && activeOrgIds.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Only verified employer organizations or YCS finance staff may initiate invoice payments.",
+          },
+          { status: 403 },
+        );
+      }
+
+      invoice = invRes.invoice;
+      if (!invoice) {
+        return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
+      }
+      if (!isPrivileged && (!invoice.organizationId || !activeOrgIds.includes(invoice.organizationId))) {
+        return NextResponse.json(
+          {
+            error:
+              "You may only initiate checkout for invoices belonging to your organization.",
+          },
+          { status: 403 },
+        );
+      }
+    } else {
+      if (!isPrivileged && getActiveEmployerOrganizationIds(scope).size === 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Only verified employer organizations or YCS finance staff may initiate invoice payments.",
+          },
+          { status: 403 },
+        );
+      }
+
+      invoice = getInvoiceById(invoiceId);
+      if (!invoice) {
+        return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
+      }
+
+      if (!isPrivileged && !hasEmployerOrganizationAccess(scope, invoice.organizationId)) {
+        return NextResponse.json(
+          {
+            error:
+              "You may only initiate checkout for invoices belonging to your organization.",
+          },
+          { status: 403 },
+        );
+      }
+    }
   } catch (error) {
     return databaseErrorResponse(error);
-  }
-
-  const scope = toSessionScope(session);
-  if (!isPrivileged && getActiveEmployerOrganizationIds(scope).size === 0) {
-    return NextResponse.json(
-      {
-        error:
-          "Only verified employer organizations or YCS finance staff may initiate invoice payments.",
-      },
-      { status: 403 },
-    );
-  }
-
-  const invoice = getInvoiceById(invoiceId);
-  if (!invoice) {
-    return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
-  }
-
-  if (!isPrivileged && !hasEmployerOrganizationAccess(scope, invoice.organizationId)) {
-    return NextResponse.json(
-      {
-        error:
-          "You may only initiate checkout for invoices belonging to your organization.",
-      },
-      { status: 403 },
-    );
   }
 
   if (invoice.status !== "Issued" && invoice.status !== "Overdue") {
@@ -147,6 +184,7 @@ export async function POST(request: NextRequest) {
     amountPaise: gatewayResult.amountPaise,
     receipt: gatewayResult.receipt,
     mode: gatewayResult.mode,
+    skipStoreInsert: dbConfigured,
   });
 
   try {

@@ -232,6 +232,25 @@ export interface StaffingAssignmentRecord {
 
 export type PayrollStatus = "Draft" | "Verified" | "Approved";
 
+export interface PayrollStatutoryBreakdown {
+  basicWageInr: number;
+  hraAndAllowancesInr: number;
+  epfWageBaseInr: number;
+  employeeEpfInr: number;
+  employerEpfInr: number;
+  employerEpsInr: number;
+  employeeEsicInr: number;
+  employerEsicInr: number;
+  esicApplicable: boolean;
+  professionalTaxInr: number;
+  tdsInr: number;
+  otherDeductionsInr: number;
+  totalEmployeeDeductionsInr: number;
+  employerTotalContributionInr: number;
+  employerCtcInr: number;
+  ptState: "West Bengal";
+}
+
 export interface PayrollRecord {
   id: string;
   referenceCode: string;
@@ -247,6 +266,7 @@ export interface PayrollRecord {
   netPayableInr: number;
   status: PayrollStatus;
   attendanceSourceNote?: string;
+  statutoryBreakdown?: PayrollStatutoryBreakdown;
 }
 
 export type AttendanceRecordStatus =
@@ -322,6 +342,7 @@ export interface AssignmentAttendanceSummary {
 }
 
 export type InvoiceStatus = "Draft" | "Issued" | "Paid" | "Overdue";
+export type GstTaxRegime = "INTRA_STATE" | "INTER_STATE";
 
 export interface InvoiceRecord {
   id: string;
@@ -329,6 +350,15 @@ export interface InvoiceRecord {
   organizationId?: string;
   clientOrganization: string;
   serviceDescription: string;
+  sacCode?: string;
+  sellerState?: string;
+  placeOfSupplyState?: string;
+  buyerGstin?: string;
+  gstRatePct?: number;
+  cgstInr?: number;
+  sgstInr?: number;
+  igstInr?: number;
+  taxRegime?: GstTaxRegime;
   subtotalInr: number;
   gstInr: number;
   totalInr: number;

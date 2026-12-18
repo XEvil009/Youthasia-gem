@@ -73,6 +73,19 @@ export async function createRazorpayGatewayOrder(input: {
     }
   }
 
+  if (
+    process.env.YCS_STRICT_PRODUCTION?.trim().toLowerCase() === "true" ||
+    (process.env.NODE_ENV === "production" &&
+      process.env.NEXT_PHASE !== "phase-production-build" &&
+      !process.env.VITEST)
+  ) {
+    return {
+      ok: false,
+      error:
+        "Razorpay live API credentials (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are required in production.",
+    };
+  }
+
   return {
     ok: true,
     razorpayOrderId: `order_ycs_preview_${Date.now()}`,

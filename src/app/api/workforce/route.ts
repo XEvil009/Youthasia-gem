@@ -5,8 +5,16 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbComputeAssignmentAttendanceSummary,
+  dbFindOrganizationById,
+  dbGetAssignmentById,
+  dbGetPayrollRunById,
+  dbListScopedAssignments,
+  dbListScopedPayrollRuns,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
 import {
@@ -63,12 +71,19 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Forbidden." }, { status: 403 });
   }
 
+  const scope = toSessionScope(session);
+
   try {
-    await hydrateDomainsFromPostgres(
-      session.role === "employer"
-        ? ["assignments", "payroll", "organizations"]
-        : ["assignments", "payroll"],
-    );
+    if (await isDatabaseConfigured()) {
+      const [asgRes, payRes] = await Promise.all([
+        dbListScopedAssignments(scope),
+        dbListScopedPayrollRuns(scope),
+      ]);
+      return NextResponse.json({
+        assignments: asgRes.assignments,
+        payrollRuns: payRes.payrollRuns,
+      });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -80,7 +95,6 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const scope = toSessionScope(session);
   return NextResponse.json({
     assignments: listAssignments().filter((asg) =>
       hasEmployerOrganizationAccess(scope, asg.organizationId),
@@ -106,19 +120,59 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   if (body.kind === "payroll") {
-    try {
-      await hydrateDomainsFromPostgres(
-        body.useAttendanceLedger === true
-          ? ["assignments", "attendance", "leave"]
-          : ["assignments"],
-      );
-    } catch (error) {
-      return databaseErrorResponse(error);
+    let assignmentOverride:
+      | Awaited<ReturnType<typeof dbGetAssignmentById>>["assignment"]
+      | undefined;
+    let attendanceSummaryOverride:
+      | Awaited<ReturnType<typeof dbComputeAssignmentAttendanceSummary>>["summary"]
+      | undefined;
+
+    if (dbConfigured) {
+      const assignmentId =
+        typeof body.assignmentId === "string" ? body.assignmentId.trim() : "";
+      const periodLabel =
+        typeof body.periodLabel === "string" && body.periodLabel.trim()
+          ? body.periodLabel.trim()
+          : "December 2026";
+      const payableDays = Number.isInteger(Number(body.payableDays))
+        ? Number(body.payableDays)
+        : 26;
+
+      try {
+        const asgRes = await dbGetAssignmentById(assignmentId);
+        assignmentOverride = asgRes.assignment;
+        if (assignmentOverride && body.useAttendanceLedger === true) {
+          const sumRes = await dbComputeAssignmentAttendanceSummary(
+            assignmentOverride.id,
+            periodLabel,
+            payableDays,
+          );
+          attendanceSummaryOverride = sumRes.summary;
+        }
+      } catch (error) {
+        return databaseErrorResponse(error);
+      }
     }
 
     const snapshot = captureWorkspaceSnapshot(["payrollRuns", "auditLogs"]);
-    const result = createPayrollRun(body);
+    const result = createPayrollRun({
+      ...body,
+      ...(dbConfigured
+        ? {
+            assignmentOverride: assignmentOverride ?? undefined,
+            attendanceSummaryOverride: attendanceSummaryOverride ?? undefined,
+            skipStoreInsert: true,
+          }
+        : {}),
+    });
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
@@ -136,14 +190,30 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ payrollRun: result.record }, { status: 201 });
   }
 
-  try {
-    await hydrateDomainsFromPostgres(["organizations"]);
-  } catch (error) {
-    return databaseErrorResponse(error);
+  let organizationOverride:
+    | Awaited<ReturnType<typeof dbFindOrganizationById>>["organization"]
+    | undefined;
+  if (dbConfigured) {
+    const organizationId =
+      typeof body.organizationId === "string" && body.organizationId.trim()
+        ? body.organizationId.trim()
+        : "";
+    if (organizationId) {
+      try {
+        organizationOverride = (await dbFindOrganizationById(organizationId)).organization;
+      } catch (error) {
+        return databaseErrorResponse(error);
+      }
+    }
   }
 
   const snapshot = captureWorkspaceSnapshot(["assignments", "auditLogs"]);
-  const result = createAssignment(body);
+  const result = createAssignment({
+    ...body,
+    ...(dbConfigured
+      ? { organizationOverride: organizationOverride ?? null, skipStoreInsert: true }
+      : {}),
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -181,6 +251,13 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: "Valid record id is required." }, { status: 400 });
   }
 
+  let dbConfigured = false;
+  try {
+    dbConfigured = await isDatabaseConfigured();
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
   if (body.kind === "payroll") {
     const status =
       typeof body.status === "string" ? (body.status as PayrollStatus) : null;
@@ -188,14 +265,26 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Invalid payroll status." }, { status: 400 });
     }
 
-    try {
-      await hydrateDomainsFromPostgres([
-        "payroll",
-        "assignments",
-        "notification_prefs",
-      ]);
-    } catch (error) {
-      return databaseErrorResponse(error);
+    let overrides:
+      | {
+          target: Awaited<ReturnType<typeof dbGetPayrollRunById>>["payrollRun"];
+          assignment: Awaited<ReturnType<typeof dbGetAssignmentById>>["assignment"];
+        }
+      | undefined;
+
+    if (dbConfigured) {
+      try {
+        const payRes = await dbGetPayrollRunById(id);
+        const asg = payRes.payrollRun
+          ? (await dbGetAssignmentById(payRes.payrollRun.assignmentId)).assignment
+          : null;
+        overrides = {
+          target: payRes.payrollRun,
+          assignment: asg,
+        };
+      } catch (error) {
+        return databaseErrorResponse(error);
+      }
     }
 
     const snapshot = captureWorkspaceSnapshot([
@@ -204,7 +293,7 @@ export async function PATCH(request: NextRequest) {
       "notifications",
       "outboxEvents",
     ]);
-    const updated = updatePayrollStatus(id, status);
+    const updated = updatePayrollStatus(id, status, overrides);
     if (!updated) {
       return NextResponse.json({ error: "Payroll record not found." }, { status: 404 });
     }
@@ -236,14 +325,19 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: "Invalid assignment status." }, { status: 400 });
   }
 
-  try {
-    await hydrateDomainsFromPostgres(["assignments"]);
-  } catch (error) {
-    return databaseErrorResponse(error);
+  let assignmentOverride:
+    | Awaited<ReturnType<typeof dbGetAssignmentById>>["assignment"]
+    | undefined;
+  if (dbConfigured) {
+    try {
+      assignmentOverride = (await dbGetAssignmentById(id)).assignment;
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
   }
 
   const snapshot = captureWorkspaceSnapshot(["assignments", "auditLogs"]);
-  const updated = updateAssignmentStatus(id, status);
+  const updated = updateAssignmentStatus(id, status, assignmentOverride);
   if (!updated) {
     return NextResponse.json({ error: "Assignment not found." }, { status: 404 });
   }

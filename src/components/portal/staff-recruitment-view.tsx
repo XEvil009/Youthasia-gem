@@ -15,6 +15,7 @@ import type {
   JobPublicationStatus,
   LeaveRequestStatus,
   PartnerStatus,
+  PayrollRecord,
   PayrollStatus,
   RequirementReviewStatus,
   TrainingRegistrationStatus,
@@ -22,6 +23,7 @@ import type {
 } from "@/modules/platform/types";
 import { CheckIcon } from "../icons";
 import { useWorkspaceStore } from "../workspace-store-provider";
+import { DocumentStatementModal } from "./document-statement-modal";
 import { formatInr } from "./portal-helpers";
 
 type StaffTab = "recruitment" | "workforce" | "training" | "editorial";
@@ -194,7 +196,11 @@ export function StaffRecruitmentView() {
   const [payPeriod, setPayPeriod] = useState("December 2026");
   const [payPayableDays, setPayPayableDays] = useState("26");
   const [payPresentDays, setPayPresentDays] = useState("26");
-  const [payDeductionsInr, setPayDeductionsInr] = useState("2150");
+  const [payDeductionsInr, setPayDeductionsInr] = useState("");
+  const [payTdsInr, setPayTdsInr] = useState("0");
+  const [payOtherDedInr, setPayOtherDedInr] = useState("0");
+  const [payEpfCapped, setPayEpfCapped] = useState(true);
+  const [selectedPayroll, setSelectedPayroll] = useState<PayrollRecord | null>(null);
 
   // Partner intake state
   const [prtName, setPrtName] = useState("");
@@ -332,28 +338,36 @@ export function StaffRecruitmentView() {
 
   const handleCreatePayroll = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    const trimmedManual = payDeductionsInr.trim();
     const res = await createPayrollEntry({
       assignmentId: activePayrollAssignmentId,
       periodLabel: payPeriod,
       payableDays: Number(payPayableDays),
       presentDays: Number(payPresentDays),
-      deductionsInr: Number(payDeductionsInr),
+      tdsInr: Number(payTdsInr || 0),
+      otherDeductionsInr: Number(payOtherDedInr || 0),
+      epfWageCappedAt15k: payEpfCapped,
+      ...(trimmedManual !== "" ? { deductionsInr: Number(trimmedManual) } : {}),
     });
     if (!res.ok) {
       setErrorBanner(res.error);
       return;
     }
     showSuccess(
-      `Prepared payroll ${res.record.referenceCode} (Net ${formatInr(res.record.netPayableInr)}).`,
+      `Prepared payroll ${res.record.referenceCode} (Gross ${formatInr(res.record.grossInr)} · Deductions ${formatInr(res.record.deductionsInr)} · Net ${formatInr(res.record.netPayableInr)}).`,
     );
   };
 
   const handlePreparePayrollFromAttendance = async () => {
+    const trimmedManual = payDeductionsInr.trim();
     const res = await createPayrollEntry({
       assignmentId: activePayrollAssignmentId,
       periodLabel: payPeriod,
       payableDays: Number(payPayableDays),
-      deductionsInr: Number(payDeductionsInr),
+      tdsInr: Number(payTdsInr || 0),
+      otherDeductionsInr: Number(payOtherDedInr || 0),
+      epfWageCappedAt15k: payEpfCapped,
+      ...(trimmedManual !== "" ? { deductionsInr: Number(trimmedManual) } : {}),
       useAttendanceLedger: true,
     });
     if (!res.ok) {
@@ -1422,10 +1436,10 @@ export function StaffRecruitmentView() {
                     className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-3 py-1.5"
                   />
                 </div>
-                <div className="grid gap-3 grid-cols-3">
+                <div className="grid gap-3 grid-cols-2">
                   <div>
                     <label htmlFor="pay-days" className="block font-semibold text-[var(--ycs-color-primary)]">
-                      Payable
+                      Payable days
                     </label>
                     <input
                       id="pay-days"
@@ -1437,7 +1451,7 @@ export function StaffRecruitmentView() {
                   </div>
                   <div>
                     <label htmlFor="pay-present" className="block font-semibold text-[var(--ycs-color-primary)]">
-                      Present
+                      Present days
                     </label>
                     <input
                       id="pay-present"
@@ -1448,19 +1462,58 @@ export function StaffRecruitmentView() {
                       className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1.5"
                     />
                   </div>
+                </div>
+                <div className="grid gap-3 grid-cols-3">
+                  <div>
+                    <label htmlFor="pay-tds" className="block font-semibold text-[var(--ycs-color-primary)]">
+                      TDS (INR)
+                    </label>
+                    <input
+                      id="pay-tds"
+                      type="number"
+                      min="0"
+                      value={payTdsInr}
+                      onChange={(e) => setPayTdsInr(e.target.value)}
+                      className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="pay-other-ded" className="block font-semibold text-[var(--ycs-color-primary)]">
+                      Other Ded.
+                    </label>
+                    <input
+                      id="pay-other-ded"
+                      type="number"
+                      min="0"
+                      value={payOtherDedInr}
+                      onChange={(e) => setPayOtherDedInr(e.target.value)}
+                      className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1.5"
+                    />
+                  </div>
                   <div>
                     <label htmlFor="pay-ded" className="block font-semibold text-[var(--ycs-color-primary)]">
-                      Deductions
+                      Override Ded.
                     </label>
                     <input
                       id="pay-ded"
                       type="number"
+                      min="0"
+                      placeholder="Auto"
                       value={payDeductionsInr}
                       onChange={(e) => setPayDeductionsInr(e.target.value)}
                       className="mt-1 w-full rounded-[var(--ycs-radius-control)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1.5"
                     />
                   </div>
                 </div>
+                <label className="flex items-center gap-2 text-[11px] text-[var(--ycs-color-muted)]">
+                  <input
+                    type="checkbox"
+                    checked={payEpfCapped}
+                    onChange={(e) => setPayEpfCapped(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-[var(--ycs-color-border)]"
+                  />
+                  <span>Cap EPF wage ceiling at ₹15,000 basic (leave Override Ded. blank for auto EPF 12% + ESIC 0.75% + WB PT)</span>
+                </label>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -1490,11 +1543,11 @@ export function StaffRecruitmentView() {
                   <thead>
                     <tr className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] text-[var(--ycs-color-muted)]">
                       <th className="px-6 py-3 font-semibold">Ref</th>
-                      <th className="px-4 py-3 font-semibold">Worker</th>
+                      <th className="px-4 py-3 font-semibold">Worker &amp; Statutory</th>
                       <th className="px-4 py-3 text-right font-semibold">Attendance</th>
-                      <th className="px-4 py-3 text-right font-semibold">Gross INR</th>
+                      <th className="px-4 py-3 text-right font-semibold">Gross / Ded.</th>
                       <th className="px-4 py-3 text-right font-semibold">Net INR</th>
-                      <th className="px-6 py-3 font-semibold">Verification</th>
+                      <th className="px-6 py-3 font-semibold">Verification &amp; Slip</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--ycs-color-border)]">
@@ -1510,6 +1563,13 @@ export function StaffRecruitmentView() {
                           <span className="block text-[var(--ycs-color-muted)]">
                             {run.periodLabel} · {run.clientOrganization}
                           </span>
+                          {run.statutoryBreakdown && (
+                            <span className="block font-mono-tabular text-[11px] text-[var(--ycs-color-muted)]">
+                              EPF {formatInr(run.statutoryBreakdown.employeeEpfInr)} · ESIC{" "}
+                              {formatInr(run.statutoryBreakdown.employeeEsicInr)} · PT{" "}
+                              {formatInr(run.statutoryBreakdown.professionalTaxInr)}
+                            </span>
+                          )}
                           {run.attendanceSourceNote && (
                             <span className="block text-[11px] text-[var(--ycs-color-success)]">
                               {run.attendanceSourceNote}
@@ -1520,29 +1580,41 @@ export function StaffRecruitmentView() {
                           {run.presentDays}/{run.payableDays} d
                         </td>
                         <td className="px-4 py-3 text-right font-mono-tabular text-[var(--ycs-color-text)]">
-                          {formatInr(run.grossInr)}
+                          <span className="block">{formatInr(run.grossInr)}</span>
+                          <span className="block text-[11px] text-[var(--ycs-color-danger)]">
+                            -{formatInr(run.deductionsInr)}
+                          </span>
                         </td>
                         <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[var(--ycs-color-primary)]">
                           {formatInr(run.netPayableInr)}
                         </td>
                         <td className="px-6 py-3">
-                          <select
-                            aria-label={`Payroll status for ${run.referenceCode}`}
-                            value={run.status}
-                            onChange={(e) =>
-                              void setPayrollStatus(
-                                run.id,
-                                e.target.value as PayrollStatus,
-                              )
-                            }
-                            className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold text-[var(--ycs-color-primary)]"
-                          >
-                            {PAYROLL_STATUSES.map((s) => (
-                              <option key={s} value={s}>
-                                {s}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="flex items-center gap-2">
+                            <select
+                              aria-label={`Payroll status for ${run.referenceCode}`}
+                              value={run.status}
+                              onChange={(e) =>
+                                void setPayrollStatus(
+                                  run.id,
+                                  e.target.value as PayrollStatus,
+                                )
+                              }
+                              className="rounded-md border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] px-2 py-1 text-xs font-semibold text-[var(--ycs-color-primary)]"
+                            >
+                              {PAYROLL_STATUSES.map((s) => (
+                                <option key={s} value={s}>
+                                  {s}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPayroll(run)}
+                              className="font-semibold text-[var(--ycs-color-info)] hover:underline underline-offset-4 whitespace-nowrap"
+                            >
+                              Slip
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1900,6 +1972,20 @@ export function StaffRecruitmentView() {
           </section>
         </div>
       )}
+      <DocumentStatementModal
+        target={
+          selectedPayroll
+            ? {
+                kind: "payslip",
+                payroll: selectedPayroll,
+                assignment: assignments.find(
+                  (a) => a.id === selectedPayroll.assignmentId,
+                ),
+              }
+            : null
+        }
+        onClose={() => setSelectedPayroll(null)}
+      />
     </div>
   );
 }

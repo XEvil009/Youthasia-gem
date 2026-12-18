@@ -7,8 +7,14 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbFindDuplicateApplication,
+  dbGetApplicationById,
+  dbGetJobById,
+  dbListScopedApplications,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   isDatabasePersistenceError,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
@@ -57,12 +63,17 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
+  if (!hasAllowedRole(session, ["staff", "admin", "candidate", "employer"])) {
+    return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  }
+
+  const scope = toSessionScope(session);
+
   try {
-    await hydrateDomainsFromPostgres(
-      session.role === "employer"
-        ? ["applications", "organizations"]
-        : ["applications"],
-    );
+    const dbRes = await dbListScopedApplications(scope);
+    if (dbRes.configured) {
+      return NextResponse.json({ applications: dbRes.applications });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -80,18 +91,13 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (session.role === "employer") {
-    const scope = toSessionScope(session);
-    return NextResponse.json({
-      applications: allApplications.filter(
-        (app) =>
-          (app.stage === "Shortlisted" || app.stage === "Interview Scheduled") &&
-          hasEmployerOrganizationAccess(scope, app.organizationId),
-      ),
-    });
-  }
-
-  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  return NextResponse.json({
+    applications: allApplications.filter(
+      (app) =>
+        (app.stage === "Shortlisted" || app.stage === "Interview Scheduled") &&
+        hasEmployerOrganizationAccess(scope, app.organizationId),
+    ),
+  });
 }
 
 export async function POST(request: NextRequest) {
@@ -168,8 +174,25 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  let dbConfigured = false;
+  let jobOverride: Awaited<ReturnType<typeof dbGetJobById>>["job"] | undefined;
+  let duplicateOverride:
+    | Awaited<ReturnType<typeof dbFindDuplicateApplication>>["duplicate"]
+    | undefined;
+
   try {
-    await hydrateDomainsFromPostgres(["jobs", "applications"]);
+    dbConfigured = await isDatabaseConfigured();
+    if (dbConfigured) {
+      const jobId = typeof body.jobId === "string" ? body.jobId.trim() : "";
+      const [jobRes, dupRes] = await Promise.all([
+        jobId ? dbGetJobById(jobId) : Promise.resolve({ configured: true, job: null }),
+        jobId && rawEmail
+          ? dbFindDuplicateApplication(jobId, rawEmail)
+          : Promise.resolve({ configured: true, duplicate: null }),
+      ]);
+      jobOverride = jobRes.job;
+      duplicateOverride = dupRes.duplicate;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -189,7 +212,16 @@ export async function POST(request: NextRequest) {
     "notifications",
     "outboxEvents",
   ]);
-  const result = createJobApplication(payload);
+  const result = createJobApplication({
+    ...payload,
+    ...(dbConfigured
+      ? {
+          jobOverride: jobOverride ?? null,
+          duplicateOverride: duplicateOverride ?? null,
+          skipStoreInsert: true,
+        }
+      : {}),
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -238,9 +270,9 @@ export async function PATCH(request: NextRequest) {
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
-  let body: { id?: unknown; stage?: unknown };
+  let body: { id?: unknown; stage?: unknown; locale?: unknown };
   try {
-    body = (await request.json()) as { id?: unknown; stage?: unknown };
+    body = (await request.json()) as { id?: unknown; stage?: unknown; locale?: unknown };
   } catch {
     return NextResponse.json(
       { error: "Invalid JSON payload." },
@@ -258,13 +290,19 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let dbConfigured = false;
+  let existing: Awaited<ReturnType<typeof dbGetApplicationById>>["application"] = null;
   try {
-    await hydrateDomainsFromPostgres(["applications", "notification_prefs"]);
+    dbConfigured = await isDatabaseConfigured();
+    if (dbConfigured) {
+      existing = (await dbGetApplicationById(id)).application;
+    } else {
+      existing = listApplications().find((item) => item.id === id) ?? null;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
-  const existing = listApplications().find((item) => item.id === id);
   if (!existing) {
     return NextResponse.json(
       { error: "Application not found." },
@@ -273,7 +311,7 @@ export async function PATCH(request: NextRequest) {
   }
 
   const locale = resolveEmailLocale(
-    (body as { locale?: unknown }).locale,
+    body.locale,
     request.headers.get("accept-language"),
   );
 
@@ -284,7 +322,11 @@ export async function PATCH(request: NextRequest) {
       "notifications",
       "outboxEvents",
     ]);
-    const updated = updateApplicationStage(id, stage);
+    const updated = updateApplicationStage(
+      id,
+      stage,
+      dbConfigured ? existing : undefined,
+    );
     if (updated) {
       try {
         await syncMutationBundleToPostgres({
@@ -351,7 +393,11 @@ export async function PATCH(request: NextRequest) {
       "notifications",
       "outboxEvents",
     ]);
-    const updated = updateApplicationStage(id, "Withdrawn");
+    const updated = updateApplicationStage(
+      id,
+      "Withdrawn",
+      dbConfigured ? existing : undefined,
+    );
     if (updated) {
       try {
         await syncMutationBundleToPostgres({

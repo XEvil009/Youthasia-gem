@@ -5,9 +5,14 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbFindOrganizationById,
+  dbGetInvoiceById,
+  dbGetNextInvoiceSequenceHint,
+  dbListScopedInvoices,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
   dbFindActiveOrganizationContactEmail,
-  hydrateDomainsFromPostgres,
   isDatabaseConfigured,
   isDatabasePersistenceError,
   syncMutationBundleToPostgres,
@@ -52,10 +57,17 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
+  if (!hasAllowedRole(session, ["staff", "admin", "employer"])) {
+    return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  }
+
+  const scope = toSessionScope(session);
+
   try {
-    await hydrateDomainsFromPostgres(
-      session.role === "employer" ? ["invoices", "organizations"] : ["invoices"],
-    );
+    const dbRes = await dbListScopedInvoices(scope);
+    if (dbRes.configured) {
+      return NextResponse.json({ invoices: dbRes.invoices });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -65,16 +77,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ invoices: allInvoices });
   }
 
-  if (session.role === "employer") {
-    const scope = toSessionScope(session);
-    return NextResponse.json({
-      invoices: allInvoices.filter((inv) =>
-        hasEmployerOrganizationAccess(scope, inv.organizationId),
-      ),
-    });
-  }
-
-  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  return NextResponse.json({
+    invoices: allInvoices.filter((inv) =>
+      hasEmployerOrganizationAccess(scope, inv.organizationId),
+    ),
+  });
 }
 
 export async function POST(request: NextRequest) {
@@ -91,8 +98,24 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  let dbConfigured = false;
+  let orgOverride: Awaited<ReturnType<typeof dbFindOrganizationById>>["organization"] = null;
+  let nextSeqHint: number | undefined;
+
   try {
-    await hydrateDomainsFromPostgres(["invoices", "organizations", "requirements"]);
+    dbConfigured = await isDatabaseConfigured();
+    if (dbConfigured) {
+      const orgId =
+        typeof body.organizationId === "string" && body.organizationId.trim()
+          ? body.organizationId.trim()
+          : "";
+      const [orgRes, seqHint] = await Promise.all([
+        orgId ? dbFindOrganizationById(orgId) : Promise.resolve({ configured: true, organization: null }),
+        dbGetNextInvoiceSequenceHint(),
+      ]);
+      orgOverride = orgRes.organization;
+      nextSeqHint = seqHint;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -103,7 +126,16 @@ export async function POST(request: NextRequest) {
     "notifications",
     "outboxEvents",
   ]);
-  const result = createInvoice(body);
+  const result = createInvoice({
+    ...body,
+    ...(dbConfigured
+      ? {
+          organizationOverride: orgOverride,
+          nextSequenceHint: nextSeqHint,
+          skipStoreInsert: true,
+        }
+      : {}),
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -122,7 +154,7 @@ export async function POST(request: NextRequest) {
 
   let orgContact: string | undefined;
   if (result.record.organizationId) {
-    if (await isDatabaseConfigured()) {
+    if (dbConfigured) {
       const dbContact = await dbFindActiveOrganizationContactEmail(
         result.record.organizationId,
       );
@@ -130,7 +162,7 @@ export async function POST(request: NextRequest) {
         orgContact = dbContact;
       }
     }
-    if (!orgContact) {
+    if (!orgContact && !dbConfigured) {
       orgContact = listEmployerRequirements().find(
         (req) => req.organizationId === result.record.organizationId,
       )?.contactEmail;
@@ -152,6 +184,8 @@ export async function POST(request: NextRequest) {
           invoiceNumber: result.record.invoiceNumber,
           totalInr: result.record.totalInr,
           dueDate: result.record.dueDate,
+          gstRatePct: result.record.gstRatePct,
+          taxRegime: result.record.taxRegime,
         },
         updateExistingOutboxByTargetRef: true,
       });
@@ -196,8 +230,11 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let targetOverride: Awaited<ReturnType<typeof dbGetInvoiceById>>["invoice"] | undefined;
   try {
-    await hydrateDomainsFromPostgres(["invoices", "notification_prefs"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetInvoiceById(id)).invoice;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -208,7 +245,7 @@ export async function PATCH(request: NextRequest) {
     "notifications",
     "outboxEvents",
   ]);
-  const updated = updateInvoice(id, { status, paymentReference });
+  const updated = updateInvoice(id, { status, paymentReference }, targetOverride);
   if (!updated) {
     return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
   }

@@ -5,8 +5,13 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session-auth";
 import {
+  dbGetApplicationById,
+  dbGetInterviewById,
+  dbListScopedInterviews,
+} from "@/lib/database/scoped-queries";
+import {
   databaseErrorResponse,
-  hydrateDomainsFromPostgres,
+  isDatabaseConfigured,
   isDatabasePersistenceError,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
@@ -18,7 +23,6 @@ import {
   captureWorkspaceSnapshot,
   createInterview,
   doesCandidateOwnApplication,
-  getApplicationById,
   getLatestAuditLogs,
   getLatestNotifications,
   getLatestOutboxEvents,
@@ -55,14 +59,17 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
   const { session } = auth;
 
+  if (!hasAllowedRole(session, ["staff", "admin", "candidate", "employer"])) {
+    return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  }
+
+  const scope = toSessionScope(session);
+
   try {
-    await hydrateDomainsFromPostgres(
-      session.role === "candidate"
-        ? ["interviews", "applications"]
-        : session.role === "employer"
-          ? ["interviews", "organizations"]
-          : ["interviews"],
-    );
+    const dbRes = await dbListScopedInterviews(scope);
+    if (dbRes.configured) {
+      return NextResponse.json({ interviews: dbRes.interviews });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -85,16 +92,11 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (session.role === "employer") {
-    const scope = toSessionScope(session);
-    return NextResponse.json({
-      interviews: allInterviews.filter((item) =>
-        hasEmployerOrganizationAccess(scope, item.organizationId),
-      ),
-    });
-  }
-
-  return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  return NextResponse.json({
+    interviews: allInterviews.filter((item) =>
+      hasEmployerOrganizationAccess(scope, item.organizationId),
+    ),
+  });
 }
 
 export async function POST(request: NextRequest) {
@@ -111,12 +113,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
   }
 
+  let dbConfigured = false;
+  let applicationOverride:
+    | Awaited<ReturnType<typeof dbGetApplicationById>>["application"]
+    | undefined;
+
   try {
-    await hydrateDomainsFromPostgres([
-      "applications",
-      "interviews",
-      "notification_prefs",
-    ]);
+    dbConfigured = await isDatabaseConfigured();
+    if (dbConfigured) {
+      const appId =
+        typeof body.applicationId === "string" ? body.applicationId.trim() : "";
+      applicationOverride = appId
+        ? (await dbGetApplicationById(appId)).application
+        : null;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
@@ -128,12 +138,17 @@ export async function POST(request: NextRequest) {
     "notifications",
     "outboxEvents",
   ]);
-  const result = createInterview(body);
+  const result = createInterview({
+    ...body,
+    ...(dbConfigured
+      ? { applicationOverride: applicationOverride ?? null, skipStoreInsert: true }
+      : {}),
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  const linkedApp = getApplicationById(result.record.applicationId);
+  const linkedApp = result.updatedApplication;
 
   try {
     await syncMutationBundleToPostgres({
@@ -211,14 +226,19 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  let targetOverride:
+    | Awaited<ReturnType<typeof dbGetInterviewById>>["interview"]
+    | undefined;
   try {
-    await hydrateDomainsFromPostgres(["interviews"]);
+    if (await isDatabaseConfigured()) {
+      targetOverride = (await dbGetInterviewById(id)).interview;
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
 
   const snapshot = captureWorkspaceSnapshot(["interviews", "auditLogs"]);
-  const updated = updateInterview(id, { status, outcomeNotes });
+  const updated = updateInterview(id, { status, outcomeNotes }, targetOverride);
   if (!updated) {
     return NextResponse.json({ error: "Interview not found." }, { status: 404 });
   }

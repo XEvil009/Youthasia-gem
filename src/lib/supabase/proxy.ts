@@ -2,6 +2,7 @@ import 'server-only';
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
+import { applySecurityHeaders } from '@/lib/security/security-headers';
 import { getSupabasePublicConfig } from '@/lib/supabase/env';
 
 export async function updateSession(request: NextRequest) {
@@ -9,7 +10,9 @@ export async function updateSession(request: NextRequest) {
     !process.env.NEXT_PUBLIC_SUPABASE_URL ||
     !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
   ) {
-    return NextResponse.next({ request });
+    const fallbackResponse = NextResponse.next({ request });
+    applySecurityHeaders(fallbackResponse.headers);
+    return fallbackResponse;
   }
 
   const { url, publishableKey } = getSupabasePublicConfig();
@@ -42,5 +45,6 @@ export async function updateSession(request: NextRequest) {
   // Verify the JWT and refresh the session when required.
   await supabase.auth.getClaims();
 
+  applySecurityHeaders(supabaseResponse.headers);
   return supabaseResponse;
 }

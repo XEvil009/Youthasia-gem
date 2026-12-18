@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { hydrateDomainsFromPostgres } from "@/lib/database/ycs-repository";
+import { dbListBlogArticles, dbListJobs } from "@/lib/database/scoped-queries";
 import { getSiteBaseUrl } from "@/lib/seo/structured-data";
 import { YCS_INDUSTRIES, YCS_SERVICES } from "@/modules/platform/data";
 import { listBlogArticles, listJobs } from "@/modules/platform/store";
@@ -7,7 +7,10 @@ import { listBlogArticles, listJobs } from "@/modules/platform/store";
 export const dynamic = "force-dynamic";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  await hydrateDomainsFromPostgres(["jobs", "blog"]);
+  const [jobsRes, blogRes] = await Promise.all([
+    dbListJobs({ includeUnpublished: false }),
+    dbListBlogArticles({ includeUnpublished: false }),
+  ]);
   const baseUrl = getSiteBaseUrl();
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -50,9 +53,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.75,
   }));
 
-  const activeJobs = listJobs().filter(
-    (job) => job.status === "Published" && job.closingDate >= todayIso,
-  );
+  const publishedJobs = jobsRes.configured
+    ? jobsRes.jobs
+    : listJobs().filter((job) => job.status === "Published");
+  const activeJobs = publishedJobs.filter((job) => job.closingDate >= todayIso);
   const jobEntries: MetadataRoute.Sitemap = activeJobs.map((job) => ({
     url: `${baseUrl}/jobs/${job.slug}`,
     lastModified: job.publishedAt,
@@ -60,7 +64,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.85,
   }));
 
-  const publishedPosts = listBlogArticles({ includeUnpublished: false });
+  const publishedPosts = blogRes.configured
+    ? blogRes.articles
+    : listBlogArticles({ includeUnpublished: false });
   const blogEntries: MetadataRoute.Sitemap = publishedPosts.map((article) => ({
     url: `${baseUrl}/blog/${article.slug}`,
     lastModified: article.updatedAt,

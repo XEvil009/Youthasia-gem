@@ -3,6 +3,11 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { Client, type QueryResultRow } from "pg";
 import {
+  isDemoSeedAllowed,
+  isProductionStrictMode,
+} from "@/lib/config/production-guard";
+import { reportServerError } from "@/lib/observability/error-tracker";
+import {
   INITIAL_APPLICATIONS,
   INITIAL_ASSIGNMENTS,
   INITIAL_ATTENDANCE_RECORDS,
@@ -106,6 +111,15 @@ export function databaseErrorResponse(
     error instanceof DatabasePersistenceError
       ? error.message
       : fallbackMessage;
+  void reportServerError({
+    source: "server",
+    severity: "error",
+    route: "api/database",
+    operation:
+      error instanceof DatabasePersistenceError ? error.operation : "database_op",
+    error,
+    statusCode: 503,
+  });
   return NextResponse.json(
     {
       error: detail,
@@ -298,13 +312,19 @@ async function withPostgresClient<T>(
   handler: (client: Client) => Promise<T>,
   options: { operation?: string; throwOnError?: boolean } = {},
 ): Promise<{ ok: true; value: T } | { ok: false; skipped: boolean }> {
-  const { connectionString, isHyperdrive } = await resolveConnectionString();
-  if (!connectionString) {
-    return { ok: false, skipped: true };
-  }
-
   const operation = options.operation ?? "postgres_query";
   const throwOnError = options.throwOnError ?? true;
+
+  const { connectionString, isHyperdrive } = await resolveConnectionString();
+  if (!connectionString) {
+    if (throwOnError && isProductionStrictMode()) {
+      throw new DatabasePersistenceError(
+        operation,
+        "Database connection (HYPERDRIVE_PRIVATE or TLS YCS_DATABASE_URL) is required in production.",
+      );
+    }
+    return { ok: false, skipped: true };
+  }
 
   const client = new Client({
     connectionString,
@@ -380,12 +400,12 @@ export async function executeParameterizedSql<Row extends QueryResultRow>(
   return { ok: true, rows: result.value };
 }
 
-function toIsoDate(val: unknown): string {
+export function toIsoDate(val: unknown): string {
   if (val instanceof Date) return val.toISOString().slice(0, 10);
   return String(val ?? "").slice(0, 10);
 }
 
-function toIsoTimestamp(val: unknown): string {
+export function toIsoTimestamp(val: unknown): string {
   if (val instanceof Date) return val.toISOString();
   return String(val ?? "");
 }
@@ -1588,11 +1608,12 @@ async function upsertPayrollWithClient(
     `INSERT INTO private.ycs_payroll_runs (
        id, reference_code, assignment_id, worker_name, organization_id, client_organization,
        period_label, payable_days, present_days, gross_inr,
-       deductions_inr, net_payable_inr, status, attendance_source_note
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       deductions_inr, net_payable_inr, status, attendance_source_note, statutory_breakdown
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb)
      ON CONFLICT (id) DO UPDATE SET
        status = EXCLUDED.status,
-       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_payroll_runs.organization_id)`,
+       organization_id = COALESCE(EXCLUDED.organization_id, private.ycs_payroll_runs.organization_id),
+       statutory_breakdown = COALESCE(EXCLUDED.statutory_breakdown, private.ycs_payroll_runs.statutory_breakdown)`,
     [
       pay.id,
       pay.referenceCode,
@@ -1608,6 +1629,7 @@ async function upsertPayrollWithClient(
       pay.netPayableInr,
       pay.status,
       pay.attendanceSourceNote ?? null,
+      pay.statutoryBreakdown ? JSON.stringify(pay.statutoryBreakdown) : null,
     ],
   );
 }
@@ -1619,9 +1641,11 @@ async function upsertInvoiceWithClient(
   await client.query(
     `INSERT INTO private.ycs_invoices (
        id, invoice_number, organization_id, client_organization, service_description,
+       sac_code, seller_state, place_of_supply_state, buyer_gstin,
+       gst_rate_pct, cgst_inr, sgst_inr, igst_inr, tax_regime,
        subtotal_inr, gst_inr, total_inr, currency, due_date,
        payment_reference, status, issued_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'INR',$9,$10,$11,$12)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'INR',$18,$19,$20,$21)
      ON CONFLICT (id) DO UPDATE SET
        status = EXCLUDED.status,
        payment_reference = EXCLUDED.payment_reference,
@@ -1632,6 +1656,15 @@ async function upsertInvoiceWithClient(
       inv.organizationId ?? null,
       inv.clientOrganization,
       inv.serviceDescription,
+      inv.sacCode ?? "998519",
+      inv.sellerState ?? "West Bengal",
+      inv.placeOfSupplyState ?? "West Bengal",
+      inv.buyerGstin ?? null,
+      inv.gstRatePct ?? 18,
+      inv.cgstInr ?? Math.round((inv.gstInr / 2) * 100) / 100,
+      inv.sgstInr ?? Math.round((inv.gstInr - Math.round((inv.gstInr / 2) * 100) / 100) * 100) / 100,
+      inv.igstInr ?? 0,
+      inv.taxRegime ?? "INTRA_STATE",
       inv.subtotalInr,
       inv.gstInr,
       inv.totalInr,
@@ -2161,7 +2194,7 @@ export async function syncPaymentEventToPostgres(
 
 /* ---------- Atomic Single-Transaction Razorpay Webhook Reconciliation ---------- */
 
-function mapPaymentOrderRow(r: QueryResultRow): PaymentOrderRecord {
+export function mapPaymentOrderRow(r: QueryResultRow): PaymentOrderRecord {
   return {
     id: String(r.id),
     invoiceId: String(r.invoice_id),
@@ -2182,15 +2215,74 @@ function mapPaymentOrderRow(r: QueryResultRow): PaymentOrderRecord {
   };
 }
 
-function mapInvoiceRow(r: QueryResultRow): InvoiceRecord {
+export function mapPayrollRow(r: QueryResultRow): PayrollRecord {
+  const breakdownRaw =
+    r.statutory_breakdown && typeof r.statutory_breakdown === "object"
+      ? (r.statutory_breakdown as PayrollRecord["statutoryBreakdown"])
+      : undefined;
+
+  return {
+    id: String(r.id),
+    referenceCode: String(r.reference_code),
+    assignmentId: String(r.assignment_id),
+    workerName: String(r.worker_name),
+    ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
+    clientOrganization: String(r.client_organization),
+    periodLabel: String(r.period_label),
+    payableDays: Number(r.payable_days),
+    presentDays: Number(r.present_days),
+    grossInr: Number(r.gross_inr),
+    deductionsInr: Number(r.deductions_inr),
+    netPayableInr: Number(r.net_payable_inr),
+    status: r.status as PayrollRecord["status"],
+    ...(r.attendance_source_note
+      ? { attendanceSourceNote: String(r.attendance_source_note) }
+      : {}),
+    ...(breakdownRaw ? { statutoryBreakdown: breakdownRaw } : {}),
+  };
+}
+
+export function mapInvoiceRow(r: QueryResultRow): InvoiceRecord {
+  const gstInr = Number(r.gst_inr);
+  const taxRegime =
+    r.tax_regime === "INTER_STATE" || r.tax_regime === "INTRA_STATE"
+      ? r.tax_regime
+      : "INTRA_STATE";
+  const cgstDefault = taxRegime === "INTRA_STATE" ? Math.round((gstInr / 2) * 100) / 100 : 0;
+  const sgstDefault = taxRegime === "INTRA_STATE" ? Math.round((gstInr - cgstDefault) * 100) / 100 : 0;
+  const igstDefault = taxRegime === "INTER_STATE" ? gstInr : 0;
+
   return {
     id: String(r.id),
     invoiceNumber: String(r.invoice_number),
     ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
     clientOrganization: String(r.client_organization),
     serviceDescription: String(r.service_description),
+    sacCode: r.sac_code ? String(r.sac_code) : "998519",
+    sellerState: r.seller_state ? String(r.seller_state) : "West Bengal",
+    placeOfSupplyState: r.place_of_supply_state
+      ? String(r.place_of_supply_state)
+      : "West Bengal",
+    ...(r.buyer_gstin ? { buyerGstin: String(r.buyer_gstin) } : {}),
+    gstRatePct:
+      r.gst_rate_pct !== undefined && r.gst_rate_pct !== null
+        ? Number(r.gst_rate_pct)
+        : 18,
+    cgstInr:
+      r.cgst_inr !== undefined && r.cgst_inr !== null
+        ? Number(r.cgst_inr)
+        : cgstDefault,
+    sgstInr:
+      r.sgst_inr !== undefined && r.sgst_inr !== null
+        ? Number(r.sgst_inr)
+        : sgstDefault,
+    igstInr:
+      r.igst_inr !== undefined && r.igst_inr !== null
+        ? Number(r.igst_inr)
+        : igstDefault,
+    taxRegime,
     subtotalInr: Number(r.subtotal_inr),
-    gstInr: Number(r.gst_inr),
+    gstInr,
     totalInr: Number(r.total_inr),
     dueDate: toIsoDate(r.due_date),
     paymentReference: String(r.payment_reference ?? ""),
@@ -2226,6 +2318,8 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
         const dupOrder = mapPaymentOrderRow(duplicateRes.rows[0]);
         const dupInvRes = await client.query(
           `SELECT id, invoice_number, organization_id, client_organization, service_description,
+                  sac_code, seller_state, place_of_supply_state, buyer_gstin,
+                  gst_rate_pct, cgst_inr, sgst_inr, igst_inr, tax_regime,
                   subtotal_inr, gst_inr, total_inr, currency, due_date,
                   payment_reference, status, issued_at
            FROM private.ycs_invoices
@@ -2277,6 +2371,8 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
 
       const invRes = await client.query(
         `SELECT id, invoice_number, organization_id, client_organization, service_description,
+                sac_code, seller_state, place_of_supply_state, buyer_gstin,
+                gst_rate_pct, cgst_inr, sgst_inr, igst_inr, tax_regime,
                 subtotal_inr, gst_inr, total_inr, currency, due_date,
                 payment_reference, status, issued_at
          FROM private.ycs_invoices
@@ -2454,6 +2550,12 @@ export async function seedBaselineDemoDataToPostgres(): Promise<{
   seeded: boolean;
   reason?: string;
 }> {
+  if (!isDemoSeedAllowed()) {
+    return {
+      seeded: false,
+      reason: "Demo data seeding is permanently disabled in production.",
+    };
+  }
   if (process.env.YCS_ALLOW_DEMO_SEED !== "true") {
     return {
       seeded: false,
@@ -2811,33 +2913,18 @@ export async function hydrateDomainsFromPostgres(
               const res = await client.query(
                 `SELECT id, reference_code, assignment_id, worker_name, organization_id, client_organization,
                         period_label, payable_days, present_days, gross_inr,
-                        deductions_inr, net_payable_inr, status, attendance_source_note
+                        deductions_inr, net_payable_inr, status, attendance_source_note, statutory_breakdown
                  FROM private.ycs_payroll_runs
                  ORDER BY reference_code DESC`,
               );
-              snapshot.payrollRuns = res.rows.map((r) => ({
-                id: String(r.id),
-                referenceCode: String(r.reference_code),
-                assignmentId: String(r.assignment_id),
-                workerName: String(r.worker_name),
-                ...(r.organization_id ? { organizationId: String(r.organization_id) } : {}),
-                clientOrganization: String(r.client_organization),
-                periodLabel: String(r.period_label),
-                payableDays: Number(r.payable_days),
-                presentDays: Number(r.present_days),
-                grossInr: Number(r.gross_inr),
-                deductionsInr: Number(r.deductions_inr),
-                netPayableInr: Number(r.net_payable_inr),
-                status: r.status as PayrollRecord["status"],
-                ...(r.attendance_source_note
-                  ? { attendanceSourceNote: String(r.attendance_source_note) }
-                  : {}),
-              }));
+              snapshot.payrollRuns = res.rows.map(mapPayrollRow);
               break;
             }
             case "invoices": {
               const res = await client.query(
                 `SELECT id, invoice_number, organization_id, client_organization, service_description,
+                        sac_code, seller_state, place_of_supply_state, buyer_gstin,
+                        gst_rate_pct, cgst_inr, sgst_inr, igst_inr, tax_regime,
                         subtotal_inr, gst_inr, total_inr, due_date,
                         payment_reference, status, issued_at
                  FROM private.ycs_invoices

@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireVerifiedSession } from "@/lib/auth/session-auth";
-import {
-  databaseErrorResponse,
-  hydrateDomainsFromPostgres,
-} from "@/lib/database/ycs-repository";
+import { dbListAuditLogs } from "@/lib/database/scoped-queries";
+import { databaseErrorResponse } from "@/lib/database/ycs-repository";
 import { listAuditLogs } from "@/modules/platform/store";
 
 export async function GET(request: NextRequest) {
@@ -15,7 +13,10 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
 
   try {
-    await hydrateDomainsFromPostgres(["audit"]);
+    const dbRes = await dbListAuditLogs();
+    if (dbRes.configured) {
+      return NextResponse.json({ auditLogs: dbRes.auditLogs });
+    }
   } catch (error) {
     return databaseErrorResponse(error);
   }
