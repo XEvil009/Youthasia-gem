@@ -75,6 +75,7 @@ export function databaseErrorResponse(
 
 export interface PersistenceRuntimeStatus {
   postgresMode: "hyperdrive" | "direct_tls" | "preview_memory";
+  rateLimitStoreMode: "postgres_hyperdrive" | "postgres_direct_tls" | "preview_memory";
   supabaseConfigured: boolean;
   supabaseServiceConfigured: boolean;
   storageBucketReady: boolean;
@@ -235,12 +236,20 @@ export async function getPersistenceRuntimeStatus(): Promise<PersistenceRuntimeS
       process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
   );
 
+  const postgresMode = hyperdriveConn
+    ? "hyperdrive"
+    : directTls
+      ? "direct_tls"
+      : "preview_memory";
+
   return {
-    postgresMode: hyperdriveConn
-      ? "hyperdrive"
-      : directTls
-        ? "direct_tls"
-        : "preview_memory",
+    postgresMode,
+    rateLimitStoreMode:
+      postgresMode === "hyperdrive"
+        ? "postgres_hyperdrive"
+        : postgresMode === "direct_tls"
+          ? "postgres_direct_tls"
+          : "preview_memory",
     supabaseConfigured,
     supabaseServiceConfigured,
     storageBucketReady: supabaseServiceConfigured,

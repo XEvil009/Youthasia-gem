@@ -4,6 +4,7 @@ import {
   validateProductionRuntimeConfig,
 } from "@/lib/config/production-guard";
 import {
+  dbVerifyRateLimitTableReady,
   executeParameterizedSql,
   getPersistenceRuntimeStatus,
 } from "@/lib/database/ycs-repository";
@@ -25,7 +26,10 @@ export async function GET(): Promise<NextResponse> {
       { operation: "health_ping", throwOnError: false },
     );
     const databaseConnected = dbPing.ok && dbPing.rows.length > 0;
-    const ready = configCheck.ok && databaseConnected;
+    const rateLimitStoreReady = databaseConnected
+      ? await dbVerifyRateLimitTableReady()
+      : false;
+    const ready = configCheck.ok && databaseConnected && rateLimitStoreReady;
 
     return NextResponse.json(
       {
@@ -33,6 +37,8 @@ export async function GET(): Promise<NextResponse> {
         strictProduction: true,
         ready,
         databaseConnected,
+        rateLimitStoreReady,
+        rateLimitStoreMode: rateLimitStoreReady ? "postgres" : "unavailable",
         configReady: configCheck.ok,
         missingKeysCount: configCheck.missingKeys.length,
         invalidSettingsCount: configCheck.invalidSettings.length,
@@ -49,6 +55,7 @@ export async function GET(): Promise<NextResponse> {
       ready: true,
       runtime: {
         postgresMode: runtime.postgresMode,
+        rateLimitStoreMode: runtime.rateLimitStoreMode,
         supabaseConfigured: runtime.supabaseConfigured,
         emailProviderReady: runtime.emailProviderReady,
         razorpayCheckoutReady: runtime.razorpayCheckoutReady,

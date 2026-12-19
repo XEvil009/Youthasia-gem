@@ -13,6 +13,7 @@ import {
   ProductionConfigurationError,
 } from "@/lib/config/production-guard";
 import {
+  DatabasePersistenceError,
   dbCheckRateLimit,
   dbRecordRateLimitFailure,
 } from "@/lib/database/ycs-repository";
@@ -124,6 +125,12 @@ export async function checkPublicRateLimit(
   if (dbRes) {
     return dbRes;
   }
+  if (isProductionStrictMode()) {
+    throw new DatabasePersistenceError(
+      "public_rate_limit_check",
+      "PostgreSQL is required for cross-isolate public form rate limiting in production.",
+    );
+  }
 
   const store = getMemoryBuckets();
   const bucket = store.get(scopeKey);
@@ -161,6 +168,12 @@ export async function recordPublicRateHit(input: {
   });
   if (dbRes) {
     return dbRes;
+  }
+  if (isProductionStrictMode()) {
+    throw new DatabasePersistenceError(
+      "public_rate_limit_record",
+      "PostgreSQL is required for cross-isolate public form rate limiting in production.",
+    );
   }
 
   const store = getMemoryBuckets();

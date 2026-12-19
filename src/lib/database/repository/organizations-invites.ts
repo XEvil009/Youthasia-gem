@@ -409,3 +409,67 @@ export async function dbClearRateLimit(scopeKey: string): Promise<void> {
   );
 }
 
+/**
+ * Atomically claims a single-use token (e.g., MFA challenge JTI) across all
+ * Cloudflare Worker isolates using a single conditional UPSERT.
+ * Returns { ok: true, claimed: true } only to the single winning caller.
+ * In strict production, throws DatabasePersistenceError if Postgres is unavailable.
+ */
+export async function dbTryClaimSingleUseToken(input: {
+  scopeKey: string;
+  expiresAtMs: number;
+  nowMs?: number;
+}): Promise<{ ok: true; claimed: boolean } | { ok: false }> {
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresIso = new Date(Math.max(input.expiresAtMs, nowMs + 1000)).toISOString();
+
+  const res = await executeParameterizedSql<{ scope_key: string }>(
+    `INSERT INTO private.ycs_auth_rate_limits (
+       scope_key, attempt_count, window_started_at, locked_until, updated_at
+     ) VALUES ($1, 1, $2::timestamptz, $3::timestamptz, $2::timestamptz)
+     ON CONFLICT (scope_key) DO UPDATE SET
+       attempt_count = 1,
+       window_started_at = $2::timestamptz,
+       locked_until = $3::timestamptz,
+       updated_at = $2::timestamptz
+     WHERE private.ycs_auth_rate_limits.locked_until IS NULL
+        OR private.ycs_auth_rate_limits.locked_until <= $2::timestamptz
+     RETURNING scope_key`,
+    [input.scopeKey, nowIso, expiresIso],
+    { operation: "single_use_token_claim", throwOnError: true },
+  );
+  if (!res.ok) {
+    return { ok: false };
+  }
+  return { ok: true, claimed: res.rows.length === 1 };
+}
+
+export async function dbIsSingleUseTokenClaimed(
+  scopeKey: string,
+  nowMs = Date.now(),
+): Promise<boolean | undefined> {
+  const res = await executeParameterizedSql<{ locked_until: Date | string | null }>(
+    `SELECT locked_until
+     FROM private.ycs_auth_rate_limits
+     WHERE scope_key = $1
+     LIMIT 1`,
+    [scopeKey],
+    { operation: "single_use_token_lookup", throwOnError: true },
+  );
+  if (!res.ok) return undefined;
+  const row = res.rows[0];
+  if (!row || !row.locked_until) return false;
+  return new Date(toIsoTimestamp(row.locked_until)).getTime() > nowMs;
+}
+
+export async function dbVerifyRateLimitTableReady(): Promise<boolean> {
+  const res = await executeParameterizedSql<{ scope_key: string }>(
+    `SELECT scope_key FROM private.ycs_auth_rate_limits LIMIT 0`,
+    [],
+    { operation: "health_rate_limit_table", throwOnError: false },
+  );
+  return res.ok;
+}
+
+

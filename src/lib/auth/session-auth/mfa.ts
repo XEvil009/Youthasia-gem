@@ -196,7 +196,7 @@ export async function verifyMfaLoginChallenge(input: {
   const ipKey = input.clientIpKey || "local";
 
   const parsedChallenge = verifyMfaChallengeToken(challengeRaw);
-  if (!parsedChallenge || isMfaChallengeConsumed(parsedChallenge.jti)) {
+  if (!parsedChallenge || (await isMfaChallengeConsumed(parsedChallenge.jti))) {
     return {
       ok: false,
       status: 401,

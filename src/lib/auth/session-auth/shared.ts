@@ -3,7 +3,17 @@ import "server-only";
 import { createHash, createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import type { User } from "@supabase/supabase-js";
 import { type NextRequest } from "next/server";
-import { dbCheckRateLimit, dbClearRateLimit, dbListMembershipsForUser, dbRecordRateLimitFailure, isDatabaseConfigured, type PersistedAuthAccount } from "@/lib/database/ycs-repository";
+import {
+  DatabasePersistenceError,
+  dbCheckRateLimit,
+  dbClearRateLimit,
+  dbIsSingleUseTokenClaimed,
+  dbListMembershipsForUser,
+  dbRecordRateLimitFailure,
+  dbTryClaimSingleUseToken,
+  isDatabaseConfigured,
+  type PersistedAuthAccount,
+} from "@/lib/database/ycs-repository";
 import { getOrganizationById, listOrganizationMemberships } from "@/modules/platform/store";
 import type { OrganizationMembershipState } from "@/modules/platform/types";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -137,32 +147,39 @@ export function getConsumedMfaChallengeStore(): Map<string, number> {
   return globalForAuth.__ycsConsumedMfaChallenges;
 }
 
-export function isMfaChallengeConsumed(jti: string): boolean {
+export async function isMfaChallengeConsumed(jti: string): Promise<boolean> {
   if (!jti) return false;
+  const dbClaimed = await dbIsSingleUseTokenClaimed(`mfa_jti:${jti}`);
+  if (typeof dbClaimed === "boolean") {
+    return dbClaimed;
+  }
+  if (isProductionStrictMode()) {
+    throw new DatabasePersistenceError(
+      "mfa_challenge_lookup",
+      "PostgreSQL is required for cross-isolate MFA replay protection in production.",
+    );
+  }
   return getConsumedMfaChallengeStore().has(jti);
 }
 
 export async function tryClaimMfaChallenge(jti: string, expUnix: number): Promise<boolean> {
   if (!jti) return false;
+  const dbResult = await dbTryClaimSingleUseToken({
+    scopeKey: `mfa_jti:${jti}`,
+    expiresAtMs: expUnix * 1000,
+  });
+  if (dbResult.ok) {
+    return dbResult.claimed;
+  }
+  if (isProductionStrictMode()) {
+    throw new DatabasePersistenceError(
+      "mfa_challenge_claim",
+      "PostgreSQL is required for cross-isolate MFA replay protection in production.",
+    );
+  }
   const store = getConsumedMfaChallengeStore();
   if (store.has(jti)) {
     return false;
-  }
-  if (await isDatabaseConfigured()) {
-    const bucketKey = `mfa_jti:${jti}`;
-    const existing = await dbCheckRateLimit(bucketKey);
-    if (existing && !existing.allowed) {
-      return false;
-    }
-    const recorded = await dbRecordRateLimitFailure({
-      scopeKey: bucketKey,
-      windowMs: 10 * 60 * 1000,
-      maxAttempts: 2,
-      lockoutMs: 10 * 60 * 1000,
-    });
-    if (recorded && !recorded.allowed) {
-      return false;
-    }
   }
   store.set(jti, expUnix);
   return true;
@@ -461,6 +478,12 @@ export async function checkRateLimit(
   if (dbCheck) {
     return dbCheck;
   }
+  if (isProductionStrictMode()) {
+    throw new DatabasePersistenceError(
+      "rate_limit_check",
+      "PostgreSQL is required for cross-isolate rate limiting in production.",
+    );
+  }
 
   const store = getMemoryRateStore();
   const bucket = store.get(scopeKey);
@@ -492,6 +515,12 @@ export async function recordRateLimitFailure(
   });
   if (dbRes) {
     return dbRes;
+  }
+  if (isProductionStrictMode()) {
+    throw new DatabasePersistenceError(
+      "rate_limit_record",
+      "PostgreSQL is required for cross-isolate rate limiting in production.",
+    );
   }
 
   const store = getMemoryRateStore();

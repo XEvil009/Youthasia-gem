@@ -1,10 +1,14 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
+import { isProductionStrictMode } from "@/lib/config/production-guard";
 import {
   dbGetNotificationPreferencesForEmail,
   dbUpdateOutboxStatusByTargetRef,
 } from "@/lib/database/scoped-queries";
 import {
+  DatabasePersistenceError,
+  dbRecordRateLimitFailure,
   isDatabaseConfigured,
   syncOutboxEventToPostgres,
 } from "@/lib/database/ycs-repository";
@@ -185,6 +189,37 @@ export function checkRecipientEmailRateLimit(
   active.push(nowMs);
   globalForMailer.__ycsMailRateWindows.set(key, active);
   return { allowed: true, recentCount: active.length };
+}
+
+export async function enforceRecipientEmailRateLimit(
+  recipientEmail: string,
+  nowMs = Date.now(),
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  const emailHash = createHash("sha256")
+    .update(recipientEmail.trim().toLowerCase(), "utf8")
+    .digest("hex")
+    .slice(0, 24);
+  const dbRes = await dbRecordRateLimitFailure({
+    scopeKey: `mail:recipient:${emailHash}`,
+    windowMs: RATE_WINDOW_MS,
+    maxAttempts: MAX_EMAILS_PER_WINDOW + 1,
+    lockoutMs: RATE_WINDOW_MS,
+    nowMs,
+  });
+  if (dbRes) {
+    return dbRes;
+  }
+  if (isProductionStrictMode()) {
+    throw new DatabasePersistenceError(
+      "email_rate_limit",
+      "PostgreSQL is required for cross-isolate email rate limiting in production.",
+    );
+  }
+  const local = checkRecipientEmailRateLimit(recipientEmail, nowMs);
+  return {
+    allowed: local.allowed,
+    retryAfterSeconds: local.allowed ? 0 : Math.ceil(RATE_WINDOW_MS / 1000),
+  };
 }
 
 export function renderTransactionalEmail(
@@ -475,7 +510,7 @@ export async function dispatchTransactionalEmail(input: {
   } else if (!VALID_EMAIL_RE.test(cleanEmail)) {
     emailDeliveryStatus = "FAILED_RETRY";
   } else {
-    const rateCheck = checkRecipientEmailRateLimit(cleanEmail);
+    const rateCheck = await enforceRecipientEmailRateLimit(cleanEmail);
     if (!rateCheck.allowed) {
       emailDeliveryStatus = "QUEUED_FALLBACK";
     } else if (apiKey) {
