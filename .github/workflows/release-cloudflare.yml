@@ -1,4 +1,4 @@
-name: YCS Release Verification & Cloudflare Workers Deploy
+name: YCS Release Verification (CI)
 
 on:
   push:
@@ -37,10 +37,21 @@ jobs:
       - name: Install Playwright Chromium and run E2E pre-release checks
         run: |
           bunx playwright install --with-deps chromium
-          bun run test:e2e
+          bun run test:e2e -- --reporter=list,github
 
-      - name: Build OpenNext Cloudflare Worker bundle
-        run: bun run cf:build
+      - name: Upload Playwright failure traces and artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-artifacts
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build Next.js production bundle
+        run: bun run build
 
   verify-rls-postgres:
     name: Verify Migrations & Cross-Tenant RLS (PostgreSQL 16)
@@ -94,56 +105,3 @@ jobs:
 
       - name: Run live cross-tenant RLS and atomic MFA claim tests
         run: bun run test -- src/lib/database/rls-cross-tenant.integration.test.ts
-
-  deploy-cloudflare:
-    name: Deploy to Cloudflare Workers
-    needs: [verify-and-bundle, verify-rls-postgres]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    environment: production
-    concurrency:
-      group: cloudflare-production-deploy
-      cancel-in-progress: false
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL || secrets.NEXT_PUBLIC_APP_URL }}
-      NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ vars.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
-      NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
-      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
-      NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY || secrets.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      YCS_SESSION_SECRET: ${{ secrets.YCS_SESSION_SECRET }}
-      TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
-      RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
-      RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
-      RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
-      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-      YCS_EMAIL_FROM: ${{ vars.YCS_EMAIL_FROM || secrets.YCS_EMAIL_FROM }}
-      YCS_STRICT_PRODUCTION: "true"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Install dependencies (frozen bun.lock)
-        run: bun install --frozen-lockfile
-
-      - name: Validate Cloudflare credentials and production preflight
-        run: |
-          test -n "$CLOUDFLARE_API_TOKEN" || { echo "Missing GitHub secret CLOUDFLARE_API_TOKEN"; exit 1; }
-          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "Missing GitHub secret CLOUDFLARE_ACCOUNT_ID"; exit 1; }
-          bun run cf:check
-
-      - name: Build production OpenNext Cloudflare Worker bundle
-        run: bun run cf:build
-
-      - name: Deploy Worker via OpenNext Cloudflare adapter
-        run: bunx opennextjs-cloudflare deploy

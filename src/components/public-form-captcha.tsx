@@ -25,7 +25,7 @@ interface TurnstileApi {
       sitekey: string;
       callback: (token: string) => void;
       "expired-callback"?: () => void;
-      "error-callback"?: () => void;
+      "error-callback"?: (errorCode?: string) => boolean | void;
       theme?: "light" | "dark" | "auto";
     },
   ) => string;
@@ -113,6 +113,21 @@ export function PublicFormCaptcha({
     setCaptchaAnswer("");
     setTurnstileToken("");
 
+    if (mode === "turnstile" && window.turnstile && turnstileWidgetIdRef.current) {
+      try {
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+        onChangeRef.current({
+          captchaToken: "",
+          captchaAnswer: "",
+          websiteUrl: websiteUrlRef.current,
+          ready: false,
+        });
+        return;
+      } catch {
+        // Fall through to reload challenge config cleanly
+      }
+    }
+
     try {
       const res = await fetch("/api/security/captcha", { cache: "no-store" });
       const data = (await res.json()) as CaptchaChallengeResponse;
@@ -159,7 +174,7 @@ export function PublicFormCaptcha({
         ready: false,
       });
     }
-  }, [isVerifiedSession]);
+  }, [isVerifiedSession, mode]);
 
   useEffect(() => {
     let active = true;
@@ -254,6 +269,7 @@ export function PublicFormCaptcha({
         sitekey: siteKey,
         theme: "light",
         callback: (token: string) => {
+          setLoadError(null);
           setTurnstileToken(token);
           onChangeRef.current({
             captchaToken: token,
@@ -271,14 +287,26 @@ export function PublicFormCaptcha({
             ready: false,
           });
         },
-        "error-callback": () => {
+        "error-callback": (errorCode?: string) => {
           setTurnstileToken("");
+          if (errorCode === "110200") {
+            const host =
+              typeof window !== "undefined" ? window.location.hostname : "this domain";
+            setLoadError(
+              `Security verification is not authorized for "${host}". Add this hostname under Cloudflare Turnstile Hostname Management (error 110200).`,
+            );
+          } else {
+            setLoadError(
+              `Security verification failed to load${errorCode ? ` (error ${errorCode})` : ""}. Click Refresh check to try again.`,
+            );
+          }
           onChangeRef.current({
             captchaToken: "",
             captchaAnswer: "",
             websiteUrl: websiteUrlRef.current,
             ready: false,
           });
+          return true;
         },
       });
     };

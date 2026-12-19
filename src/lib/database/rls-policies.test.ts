@@ -137,4 +137,21 @@ describe("Supabase PostgreSQL RLS policies, org-ID tenant isolation & compliance
     expect(fixSql).not.toMatch(/m\.organization_id\s*=\s*organization_id\b/);
     expect(fixSql).not.toMatch(/m\.organization_id\s*=\s*id\b/);
   });
+
+  it("prevents empty/null JWT email tautology across ycs_notifications and sibling owner policies in migration 20261219000200", () => {
+    const emailFixSql = readFileSync(
+      path.join(MIGRATIONS_DIR, "20261219000200_fix_empty_email_rls_policies.sql"),
+      "utf8",
+    );
+
+    expect(emailFixSql).toContain("CREATE POLICY ycs_notifications_owner_select");
+    expect(emailFixSql).toContain("CREATE POLICY ycs_applications_owner_select");
+    expect(emailFixSql).toContain("CREATE POLICY ycs_documents_owner_select");
+    expect(emailFixSql).toContain("CREATE POLICY ycs_notification_prefs_owner_rw");
+    expect(emailFixSql).toContain("NULLIF(trim(coalesce(auth.jwt() ->> 'email', '')), '') IS NOT NULL");
+    expect(emailFixSql).toContain("NULLIF(trim(coalesce(ycs_notifications.recipient_email, '')), '') IS NOT NULL");
+    expect(emailFixSql).not.toMatch(
+      /CREATE POLICY[\s\S]*lower\(coalesce\(recipient_email,\s*''\)\)\s*=\s*lower\(coalesce\(auth\.jwt\(\)/i,
+    );
+  });
 });

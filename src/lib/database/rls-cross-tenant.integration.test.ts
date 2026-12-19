@@ -153,13 +153,14 @@ describe.skipIf(!enabled)("live PostgreSQL cross-tenant RLS isolation", () => {
            ('rls-pay-b', 'rls-inv-b', 'YCS-INV-RLS-B', 'rls-org-b', 'Org B Logistics', 'order_rls_b', 2360000, 'created')`,
       );
 
-      // Seed notifications
+      // Seed org-scoped notifications (NULL recipient_email) + email-scoped notifications
       await client.query(
         `INSERT INTO private.ycs_notifications (
-           id, reference_code, recipient_role, recipient_org_id, category, priority, title, message
+           id, reference_code, recipient_email, recipient_role, recipient_org_id, category, priority, title, message
          ) VALUES
-           ('rls-ntf-a', 'YCS-NTF-RLS-A', 'employer', 'rls-org-a', 'EMPLOYER', 'normal', 'Org A Alert', 'Scoped to A'),
-           ('rls-ntf-b', 'YCS-NTF-RLS-B', 'employer', 'rls-org-b', 'EMPLOYER', 'normal', 'Org B Alert', 'Scoped to B')`,
+           ('rls-ntf-a',       'YCS-NTF-RLS-A',  NULL,            'employer', 'rls-org-a', 'EMPLOYER', 'normal', 'Org A Alert', 'Scoped to A'),
+           ('rls-ntf-b',       'YCS-NTF-RLS-B',  NULL,            'employer', 'rls-org-b', 'EMPLOYER', 'normal', 'Org B Alert', 'Scoped to B'),
+           ('rls-ntf-b-email', 'YCS-NTF-RLS-BE', 'ops@orgb.test', NULL,       NULL,        'SYSTEM',   'normal', 'Org B Email', 'Scoped to B email')`,
       );
 
       // Verify Org A employer sees ONLY Org A permitted records
