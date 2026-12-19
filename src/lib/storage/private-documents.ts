@@ -52,6 +52,54 @@ export function resolveBucketForCategory(category: DocumentCategory): DocumentBu
   return BUCKET_BY_CATEGORY[category];
 }
 
+export function isSafeDocumentObjectKey(objectKey: string): boolean {
+  const key = objectKey.trim();
+  if (!key || key.startsWith("/") || key.includes("\\") || key.includes("\0")) {
+    return false;
+  }
+  if (/[\x00-\x1f]/.test(key)) {
+    return false;
+  }
+  const segments = key.split("/");
+  return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+}
+
+function hasValidDocumentMagicBytes(mime: string, buffer: Buffer): boolean {
+  if (mime === "application/pdf") {
+    return buffer.byteLength >= 5 && buffer.subarray(0, 5).equals(Buffer.from("%PDF-", "ascii"));
+  }
+  if (mime === "image/png") {
+    return (
+      buffer.byteLength >= 8 &&
+      buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    );
+  }
+  if (mime === "image/jpeg") {
+    return (
+      buffer.byteLength >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    );
+  }
+  if (mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+    return (
+      buffer.byteLength >= 4 &&
+      buffer[0] === 0x50 &&
+      buffer[1] === 0x4b &&
+      (buffer[2] === 0x03 || buffer[2] === 0x05 || buffer[2] === 0x07) &&
+      (buffer[3] === 0x04 || buffer[3] === 0x06 || buffer[3] === 0x08)
+    );
+  }
+  if (mime === "application/msword") {
+    return (
+      buffer.byteLength >= 8 &&
+      buffer.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))
+    );
+  }
+  return false;
+}
+
 export function validateUploadedDocument(input: {
   fileName: string;
   mimeType: string;
@@ -87,6 +135,12 @@ export function validateUploadedDocument(input: {
   }
   if (input.buffer.byteLength > MAX_DOCUMENT_BYTES) {
     return { ok: false, error: "Document size exceeds the 10 MB private storage limit." };
+  }
+  if (!hasValidDocumentMagicBytes(mime, input.buffer)) {
+    return {
+      ok: false,
+      error: "Uploaded file bytes do not match a valid PDF, Word, PNG, or JPEG document header.",
+    };
   }
 
   const sha256Checksum = createHash("sha256").update(input.buffer).digest("hex");
@@ -231,6 +285,19 @@ export function verifySignedDownloadToken(token: string): {
   }
 }
 
+export async function deletePrivateDocumentBytes(input: {
+  bucket: DocumentBucket;
+  objectKey: string;
+}): Promise<void> {
+  if (!isSafeDocumentObjectKey(input.objectKey)) return;
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) return;
+  await supabase.storage
+    .from(input.bucket)
+    .remove([input.objectKey])
+    .catch(() => undefined);
+}
+
 export async function createPrivateSignedDownloadUrl(input: {
   documentId: string;
   bucket: DocumentBucket;
@@ -238,6 +305,9 @@ export async function createPrivateSignedDownloadUrl(input: {
   storageMode: "supabase_signed" | "server_verified_vault";
   requesterEmail: string;
 }): Promise<string> {
+  if (!isSafeDocumentObjectKey(input.objectKey)) {
+    throw new Error("Invalid document object key.");
+  }
   if (input.storageMode === "supabase_signed") {
     const supabase = getSupabaseAdminClient();
     if (supabase) {

@@ -1430,19 +1430,45 @@ describe("session-auth & API security enforcement", () => {
     );
     expect(replayRes.status).toBe(401);
 
-    // 5. Recovery code logs in once, then cannot be reused
+    // 5. Recovery code logs in once (with a fresh MFA challenge), then cannot be reused even with another fresh challenge
+    const postLogin1 = await postLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "mfa-admin@ycs.example.org",
+          password: "AdminPassword#2026",
+        }),
+      }),
+    );
+    expect(postLogin1.status).toBe(403);
+    const postLogin1Json = (await postLogin1.json()) as { mfaChallengeToken: string };
+
     const recOk = await postMfa(
       new NextRequest("http://localhost:3000/api/auth/mfa", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "verify_login",
-          mfaChallengeToken: step1Json.mfaChallengeToken,
+          mfaChallengeToken: postLogin1Json.mfaChallengeToken,
           code: confirmJson.recoveryCodes[0],
         }),
       }),
     );
     expect(recOk.status).toBe(200);
+
+    const postLogin2 = await postLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "mfa-admin@ycs.example.org",
+          password: "AdminPassword#2026",
+        }),
+      }),
+    );
+    expect(postLogin2.status).toBe(403);
+    const postLogin2Json = (await postLogin2.json()) as { mfaChallengeToken: string };
 
     const recReuse = await postMfa(
       new NextRequest("http://localhost:3000/api/auth/mfa", {
@@ -1450,7 +1476,7 @@ describe("session-auth & API security enforcement", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "verify_login",
-          mfaChallengeToken: step1Json.mfaChallengeToken,
+          mfaChallengeToken: postLogin2Json.mfaChallengeToken,
           code: confirmJson.recoveryCodes[0],
         }),
       }),
@@ -1609,5 +1635,227 @@ describe("session-auth & API security enforcement", () => {
     );
     expect(dpdpAudit).toBeDefined();
     expect(dpdpAudit?.summary).not.toContain("dpdp-candidate@example.org");
+  });
+
+  it("revokes pre-reset bearer sessions via tokenVersion, rate-limits bad MFA enrollment attempts, and rejects replayed mfaChallengeTokens", async () => {
+    process.env.RESEND_API_KEY = "re_sec_revocation_test";
+    const capturedCodes: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((_url, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+        const match = parsed.text?.match(/\b(\d{6})\b/);
+        if (match?.[1]) capturedCodes.push(match[1]);
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: "re_sec_1" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }),
+    );
+
+    const reg = await registerPublicAccount({
+      email: "revoke-cand@example.org",
+      fullName: "Revoke Candidate",
+      password: "OldSecret#2026",
+      accountType: "candidate",
+    });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok || !reg.otpForMailerOnly) return;
+    const verified = await verifyUserEmailCode(reg.user.id, reg.otpForMailerOnly);
+    expect(verified.ok).toBe(true);
+    if (!verified.ok || !verified.token) return;
+
+    // Pre-reset session works
+    const beforeResetRes = await getApplications(
+      new NextRequest("http://localhost:3000/api/applications", {
+        headers: { Authorization: `Bearer ${verified.token}` },
+      }),
+    );
+    expect(beforeResetRes.status).toBe(200);
+
+    // Reset password -> bumps tokenVersion
+    const forgotRes = await postForgotPassword(
+      new NextRequest("http://localhost:3000/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.220" },
+        body: JSON.stringify({ email: "revoke-cand@example.org" }),
+      }),
+    );
+    expect(forgotRes.status).toBe(200);
+    expect(capturedCodes).toHaveLength(1);
+
+    const resetRes = await postResetPassword(
+      new NextRequest("http://localhost:3000/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.220" },
+        body: JSON.stringify({
+          email: "revoke-cand@example.org",
+          code: capturedCodes[0],
+          newPassword: "NewSecret#2026",
+        }),
+      }),
+    );
+    expect(resetRes.status).toBe(200);
+
+    // Pre-reset session token must now be rejected 401
+    const afterResetOldTokenRes = await getApplications(
+      new NextRequest("http://localhost:3000/api/applications", {
+        headers: { Authorization: `Bearer ${verified.token}` },
+      }),
+    );
+    expect(afterResetOldTokenRes.status).toBe(401);
+
+    // New login receives fresh tokenVersion and succeeds (200)
+    const freshLogin = await loginWithCredentials({
+      email: "revoke-cand@example.org",
+      password: "NewSecret#2026",
+      clientIpKey: "198.51.100.220",
+    });
+    expect(freshLogin.ok).toBe(true);
+    if (!freshLogin.ok || !freshLogin.token) return;
+
+    const afterResetNewTokenRes = await getApplications(
+      new NextRequest("http://localhost:3000/api/applications", {
+        headers: { Authorization: `Bearer ${freshLogin.token}` },
+      }),
+    );
+    expect(afterResetNewTokenRes.status).toBe(200);
+
+    // Rate-limit bad MFA confirm_enroll attempts (5th attempt -> 429) and enforce single-use mfaChallengeToken
+    process.env.YCS_ADMIN_BOOTSTRAP_TOKEN = "BootstrapMfaReplay#2026";
+    const mfaAdmin = await bootstrapFirstAdmin({
+      email: "mfa-lockout-admin@ycs.example.org",
+      fullName: "MFA Lockout Admin",
+      password: "AdminPassword#2026",
+      bootstrapToken: "BootstrapMfaReplay#2026",
+    });
+    expect(mfaAdmin.ok).toBe(true);
+    if (!mfaAdmin.ok || !mfaAdmin.token) return;
+
+    const t0 = 1_766_100_000_000;
+    vi.useFakeTimers({ now: t0 });
+
+    const begin1 = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${mfaAdmin.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "begin_enroll" }),
+      }),
+    );
+    expect(begin1.status).toBe(200);
+    const { setupToken: setup1 } = (await begin1.json()) as { setupToken: string };
+
+    for (let i = 0; i < 4; i++) {
+      const bad = await postMfa(
+        new NextRequest("http://localhost:3000/api/auth/mfa", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${mfaAdmin.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ action: "confirm_enroll", setupToken: setup1, code: "000000" }),
+        }),
+      );
+      expect(bad.status).toBe(400);
+    }
+
+    const lockedConfirm = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${mfaAdmin.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "confirm_enroll", setupToken: setup1, code: "000000" }),
+      }),
+    );
+    expect(lockedConfirm.status).toBe(429);
+
+    // Advance past 15-minute lockout and obtain a fresh setupToken (setupToken TTL is 10 minutes)
+    const t2 = t0 + 16 * 60_000;
+    vi.setSystemTime(t2);
+    const begin2 = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${mfaAdmin.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "begin_enroll" }),
+      }),
+    );
+    expect(begin2.status).toBe(200);
+    const { secretBase32, setupToken: setup2 } = (await begin2.json()) as {
+      secretBase32: string;
+      setupToken: string;
+    };
+
+    const confirmOk = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${mfaAdmin.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "confirm_enroll",
+          setupToken: setup2,
+          code: generateTotpCode(secretBase32, t2),
+        }),
+      }),
+    );
+    expect(confirmOk.status).toBe(200);
+
+    // Single-use mfaChallengeToken: first use succeeds (200), second use even with NEXT TOTP window fails (401)
+    const loginStep1 = await postLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "mfa-lockout-admin@ycs.example.org",
+          password: "AdminPassword#2026",
+        }),
+      }),
+    );
+    expect(loginStep1.status).toBe(403);
+    const { mfaChallengeToken } = (await loginStep1.json()) as { mfaChallengeToken: string };
+
+    const t3 = t2 + 30_000;
+    vi.setSystemTime(t3);
+    const mfaOk = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_login",
+          mfaChallengeToken,
+          code: generateTotpCode(secretBase32, t3),
+        }),
+      }),
+    );
+    expect(mfaOk.status).toBe(200);
+
+    const t4 = t3 + 30_000;
+    vi.setSystemTime(t4);
+    const mfaReplayNewTotp = await postMfa(
+      new NextRequest("http://localhost:3000/api/auth/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_login",
+          mfaChallengeToken,
+          code: generateTotpCode(secretBase32, t4),
+        }),
+      }),
+    );
+    expect(mfaReplayNewTotp.status).toBe(401);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 });

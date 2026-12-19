@@ -47,6 +47,7 @@ export async function POST(request: NextRequest) {
           id?: string;
           order_id?: string;
           amount?: number;
+          currency?: string;
         };
       };
     };
@@ -63,6 +64,10 @@ export async function POST(request: NextRequest) {
   const razorpayPaymentId = paymentEntity?.id?.trim() ?? "";
   const amountPaise =
     typeof paymentEntity?.amount === "number" ? paymentEntity.amount : undefined;
+  const currency =
+    typeof paymentEntity?.currency === "string"
+      ? paymentEntity.currency.trim().toUpperCase()
+      : undefined;
 
   if (
     !["payment.captured", "order.paid", "payment.failed"].includes(eventType) ||
@@ -91,6 +96,7 @@ export async function POST(request: NextRequest) {
         razorpayOrderId,
         razorpayPaymentId,
         amountPaise,
+        currency,
       });
     } catch (error) {
       return databaseErrorResponse(
@@ -166,10 +172,11 @@ export async function POST(request: NextRequest) {
     razorpayOrderId,
     razorpayPaymentId,
     amountPaise,
+    currency,
   });
 
   if (!result.ok) {
-    return NextResponse.json({ error: result.error }, { status: 404 });
+    return NextResponse.json({ error: result.error }, { status: result.status });
   }
 
   if (result.paymentOrder && result.invoice) {

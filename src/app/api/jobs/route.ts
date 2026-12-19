@@ -10,6 +10,7 @@ import {
   dbGetRequirementById,
   dbListJobs,
 } from "@/lib/database/scoped-queries";
+import { notifyJobAlertSubscribersForJob } from "@/lib/database/job-alerts";
 import {
   databaseErrorResponse,
   isDatabaseConfigured,
@@ -136,6 +137,14 @@ export async function POST(request: NextRequest) {
     return databaseErrorResponse(error);
   }
 
+  if (result.record.status === "Published") {
+    try {
+      await notifyJobAlertSubscribersForJob(result.record, request.nextUrl.origin);
+    } catch {
+      // Alert notifications are best-effort after vacancy commit
+    }
+  }
+
   return NextResponse.json({ job: result.record }, { status: 201 });
 }
 
@@ -173,6 +182,10 @@ export async function PATCH(request: NextRequest) {
     return databaseErrorResponse(error);
   }
 
+  const previousStatus =
+    targetOverride !== undefined
+      ? targetOverride?.status
+      : listJobs().find((j) => j.id === id)?.status;
   const snapshot = captureWorkspaceSnapshot(["jobs", "auditLogs"]);
   const updated = updateJobStatus(id, status, targetOverride);
   if (!updated) {
@@ -187,6 +200,14 @@ export async function PATCH(request: NextRequest) {
   } catch (error) {
     restoreWorkspaceSnapshot(snapshot);
     return databaseErrorResponse(error);
+  }
+
+  if (previousStatus !== "Published" && updated.status === "Published") {
+    try {
+      await notifyJobAlertSubscribersForJob(updated, request.nextUrl.origin);
+    } catch {
+      // Alert notifications are best-effort after vacancy commit
+    }
   }
 
   return NextResponse.json({ job: updated });

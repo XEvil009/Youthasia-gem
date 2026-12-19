@@ -56,6 +56,91 @@
   }
 }
 
+@keyframes ycs-fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ycs-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@layer utilities {
+  .ycs-job-card-motion {
+    animation: ycs-fade-in-up 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    transition:
+      transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 260ms ease,
+      box-shadow 260ms ease,
+      background-color 260ms ease;
+    will-change: transform, opacity;
+  }
+
+  .ycs-job-card-motion:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--ycs-color-primary) 28%, var(--ycs-color-border));
+    box-shadow: 0 14px 30px -16px rgba(16, 29, 58, 0.16);
+  }
+
+  .ycs-job-card-motion:nth-child(2) {
+    animation-delay: 45ms;
+  }
+  .ycs-job-card-motion:nth-child(3) {
+    animation-delay: 90ms;
+  }
+  .ycs-job-card-motion:nth-child(4) {
+    animation-delay: 135ms;
+  }
+  .ycs-job-card-motion:nth-child(5) {
+    animation-delay: 180ms;
+  }
+  .ycs-job-card-motion:nth-child(6) {
+    animation-delay: 225ms;
+  }
+  .ycs-job-card-motion:nth-child(n + 7) {
+    animation-delay: 250ms;
+  }
+
+  .ycs-stat-card-motion {
+    animation: ycs-scale-in 480ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    transition:
+      transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 260ms ease,
+      box-shadow 280ms ease,
+      background-color 260ms ease;
+    will-change: transform, opacity;
+  }
+
+  .ycs-stat-card-motion:hover {
+    transform: scale(1.02) translateY(-2px);
+    border-color: color-mix(in srgb, var(--ycs-color-accent) 55%, var(--ycs-color-border));
+    box-shadow: 0 14px 30px -16px rgba(16, 29, 58, 0.16);
+  }
+
+  .ycs-stat-card-motion:nth-child(2) {
+    animation-delay: 65ms;
+  }
+  .ycs-stat-card-motion:nth-child(3) {
+    animation-delay: 130ms;
+  }
+  .ycs-stat-card-motion:nth-child(4) {
+    animation-delay: 195ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

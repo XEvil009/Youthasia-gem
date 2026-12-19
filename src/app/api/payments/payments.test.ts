@@ -218,6 +218,7 @@ describe("Razorpay INR payment orders & webhook verification APIs", () => {
             id: "pay_test_9001",
             order_id: orderData.paymentOrder.razorpayOrderId,
             amount: 2360000,
+            currency: "INR",
           },
         },
       },
@@ -293,6 +294,7 @@ describe("Razorpay INR payment orders & webhook verification APIs", () => {
             id: "pay_db_fail_1",
             order_id: "order_db_fail_1",
             amount: 118000,
+            currency: "INR",
           },
         },
       },
@@ -331,5 +333,183 @@ describe("Razorpay INR payment orders & webhook verification APIs", () => {
       }),
     );
     expect(listRes.status).toBe(200);
+  });
+
+  it("enforces idempotent order reuse, strict currency/amount/field validation, failed-payment safety, and duplicate settlement rejection", async () => {
+    const emp = await createVerifiedEmployer("idemp-emp@example.org", "Hooghly Steel Works");
+    const invRes = createInvoice({
+      organizationId: emp.user.organizationId,
+      clientOrganization: "Hooghly Steel Works",
+      serviceDescription: "Statutory Payroll Mandate",
+      subtotalInr: 10000,
+      placeOfSupplyState: "West Bengal",
+      sacCode: "998519",
+    });
+    expect(invRes.ok).toBe(true);
+    if (!invRes.ok) return;
+
+    const createReq = () =>
+      new NextRequest("http://localhost:3000/api/payments/razorpay/order", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${emp.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ invoiceId: invRes.record.id }),
+      });
+
+    const firstOrderRes = await postOrder(createReq());
+    expect(firstOrderRes.status).toBe(201);
+    const firstOrderJson = (await firstOrderRes.json()) as {
+      idempotentReuse?: boolean;
+      paymentOrder: { razorpayOrderId: string; amountPaise: number };
+    };
+    expect(firstOrderJson.idempotentReuse).toBeFalsy();
+
+    // Duplicate checkout initiation reuses existing open order (200) instead of creating duplicate Razorpay order
+    const secondOrderRes = await postOrder(createReq());
+    expect(secondOrderRes.status).toBe(200);
+    const secondOrderJson = (await secondOrderRes.json()) as {
+      idempotentReuse?: boolean;
+      paymentOrder: { razorpayOrderId: string };
+    };
+    expect(secondOrderJson.idempotentReuse).toBe(true);
+    expect(secondOrderJson.paymentOrder.razorpayOrderId).toBe(
+      firstOrderJson.paymentOrder.razorpayOrderId,
+    );
+
+    const postSignedWebhook = (eventId: string, bodyObj: unknown) => {
+      const raw = JSON.stringify(bodyObj);
+      return postWebhook(
+        new NextRequest("http://localhost:3000/api/payments/razorpay/webhook", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-razorpay-signature": signWebhookPayload(raw),
+            "x-razorpay-event-id": eventId,
+          },
+          body: raw,
+        }),
+      );
+    };
+
+    // Currency mismatch (USD != INR) -> 422
+    const usdRes = await postSignedWebhook("evt_usd_mismatch", {
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_usd_1",
+            order_id: firstOrderJson.paymentOrder.razorpayOrderId,
+            amount: firstOrderJson.paymentOrder.amountPaise,
+            currency: "USD",
+          },
+        },
+      },
+    });
+    expect(usdRes.status).toBe(422);
+
+    // Amount mismatch or missing amount -> 422
+    const badAmountRes = await postSignedWebhook("evt_amount_mismatch", {
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_amt_1",
+            order_id: firstOrderJson.paymentOrder.razorpayOrderId,
+            amount: 500,
+            currency: "INR",
+          },
+        },
+      },
+    });
+    expect(badAmountRes.status).toBe(422);
+
+    const missingPaymentIdRes = await postSignedWebhook("evt_missing_payid", {
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "",
+            order_id: firstOrderJson.paymentOrder.razorpayOrderId,
+            amount: firstOrderJson.paymentOrder.amountPaise,
+            currency: "INR",
+          },
+        },
+      },
+    });
+    expect(missingPaymentIdRes.status).toBe(422);
+
+    // Unknown order -> 404
+    const unknownOrderRes = await postSignedWebhook("evt_unknown_order", {
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_unknown_order",
+            order_id: "order_does_not_exist_999",
+            amount: 1180000,
+            currency: "INR",
+          },
+        },
+      },
+    });
+    expect(unknownOrderRes.status).toBe(404);
+
+    // Failed payment never marks invoice as Paid
+    const failedPayRes = await postSignedWebhook("evt_failed_pay", {
+      event: "payment.failed",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_failed_1",
+            order_id: firstOrderJson.paymentOrder.razorpayOrderId,
+            amount: firstOrderJson.paymentOrder.amountPaise,
+            currency: "INR",
+          },
+        },
+      },
+    });
+    expect(failedPayRes.status).toBe(200);
+    expect(getInvoiceById(invRes.record.id)?.status).toBe("Issued");
+
+    // Settle cleanly with fresh payment ID, then reject settling the same invoice via a second order/payment (409)
+    const settleRes = await postSignedWebhook("evt_settle_clean", {
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_clean_settle_1",
+            order_id: firstOrderJson.paymentOrder.razorpayOrderId,
+            amount: firstOrderJson.paymentOrder.amountPaise,
+            currency: "INR",
+          },
+        },
+      },
+    });
+    expect(settleRes.status).toBe(200);
+    expect(getInvoiceById(invRes.record.id)?.status).toBe("Paid");
+
+    // Already-settled invoice rejects subsequent settlement attempts with 409 via Postgres 23505 handling
+    mockIsDatabaseConfigured.mockResolvedValue(true);
+    mockReconcileRazorpayWebhookInPostgres.mockResolvedValue({
+      ok: false,
+      status: 409,
+      error: "Invoice is already paid and cannot be settled twice.",
+    });
+    const dupSettleRes = await postSignedWebhook("evt_dup_settle", {
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_dup_settle_2",
+            order_id: "order_second_dup",
+            amount: firstOrderJson.paymentOrder.amountPaise,
+            currency: "INR",
+          },
+        },
+      },
+    });
+    expect(dupSettleRes.status).toBe(409);
   });
 });

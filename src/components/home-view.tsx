@@ -15,6 +15,7 @@ import { ArrowRightIcon, BookmarkIcon } from "./icons";
 import { useLocale } from "./locale-provider";
 import { OfficeCoverageMap } from "./maps/office-coverage-map";
 import { MediaFrame } from "./media-frame";
+import { MetricStatsGrid, type MetricStatItem } from "./metric-stats-grid";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
 const WORK_MODE_FILTERS: readonly ("All" | WorkMode)[] = [
@@ -45,6 +46,41 @@ export function HomeView() {
     }
     return published.filter((job) => job.workMode === workModeFilter);
   }, [jobs, workModeFilter]);
+
+  const publishedJobsCount = useMemo(
+    () => jobs.filter((job) => job.status === "Published").length,
+    [jobs],
+  );
+
+  const homeMetrics = useMemo<readonly MetricStatItem[]>(
+    () => [
+      {
+        id: "metric-jobs",
+        label: "Approved Vacancies",
+        value: publishedJobsCount,
+        detail: "Verified employer-authorized openings accepting applications.",
+      },
+      {
+        id: "metric-services",
+        label: "Workforce Services",
+        value: YCS_SERVICES.length,
+        detail: "Recruitment, contract staffing, payroll, HR, and training lines.",
+      },
+      {
+        id: "metric-industries",
+        label: "Sector Practices",
+        value: YCS_INDUSTRIES.length,
+        detail: "IT, Manufacturing, BFSI & Finance, and Logistics corridors.",
+      },
+      {
+        id: "metric-corridors",
+        label: "Regional Corridors",
+        value: 6,
+        detail: "Kolkata, Howrah, Durgapur, Dankuni, Haldia, and Siliguri.",
+      },
+    ],
+    [publishedJobsCount],
+  );
 
   const activeSteps =
     journeyTab === "candidate"
@@ -128,6 +164,20 @@ export function HomeView() {
               </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Platform Metrics Strip */}
+      <section
+        aria-label="Key platform metrics"
+        className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] py-10 sm:py-12"
+      >
+        <div className="mx-auto max-w-[1200px] px-5 sm:px-8">
+          <MetricStatsGrid
+            items={homeMetrics}
+            surface="white"
+            ariaLabel="YCS platform statistics"
+          />
         </div>
       </section>
 

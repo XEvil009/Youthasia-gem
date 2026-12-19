@@ -3019,7 +3019,9 @@ export function searchPortalRecords(
     for (const app of allApps) {
       const visible =
         isStaffOrAdmin ||
-        (isActiveEmployer && Boolean(app.organizationId && activeEmployerOrgIds.has(app.organizationId))) ||
+        (isActiveEmployer &&
+          Boolean(app.organizationId && activeEmployerOrgIds.has(app.organizationId)) &&
+          (app.stage === "Shortlisted" || app.stage === "Interview Scheduled")) ||
         (isCandidate &&
           doesCandidateOwnApplication(app, { userId: scope.userId, email: emailLower }));
       if (!visible) continue;
@@ -3541,7 +3543,11 @@ function isDocumentVisibleToScope(
   if (scope.role === "employer" && scope.accountStatus === "active") {
     const activeOrgIds = getActiveEmployerOrganizationIds(scope);
     if (activeOrgIds.size === 0) return false;
-    if (doc.organizationId && activeOrgIds.has(doc.organizationId)) {
+    if (
+      doc.category === "compliance_contract" &&
+      doc.organizationId &&
+      activeOrgIds.has(doc.organizationId)
+    ) {
       return true;
     }
     if (doc.category === "candidate_cv") {
@@ -3549,7 +3555,7 @@ function isDocumentVisibleToScope(
         (app) =>
           app.candidateEmail.toLowerCase() === doc.ownerEmail.toLowerCase() &&
           Boolean(app.organizationId && activeOrgIds.has(app.organizationId)) &&
-          app.stage !== "Withdrawn",
+          (app.stage === "Shortlisted" || app.stage === "Interview Scheduled"),
       );
       if (hasApplicant) return true;
     }
@@ -3639,6 +3645,8 @@ export function getStoredDocumentPayload(
   buffer: Buffer;
   mimeType: string;
   fileName: string;
+  hasRealBlob: boolean;
+  expectedSha256: string;
 } | null {
   const doc =
     docOverride !== undefined
@@ -3652,6 +3660,8 @@ export function getStoredDocumentPayload(
       buffer: Buffer.from(blob.base64, "base64"),
       mimeType: blob.mimeType,
       fileName: blob.fileName,
+      hasRealBlob: true,
+      expectedSha256: doc.sha256Checksum,
     };
   }
 
@@ -3672,6 +3682,8 @@ export function getStoredDocumentPayload(
     buffer: Buffer.from(summaryText, "utf8"),
     mimeType: "application/pdf",
     fileName: doc.fileName,
+    hasRealBlob: false,
+    expectedSha256: doc.sha256Checksum,
   };
 }
 
@@ -3776,12 +3788,26 @@ export function createPaymentOrderForInvoice(input: {
   return { ...record };
 }
 
+export function findOpenPaymentOrderForInvoice(
+  invoiceId: string,
+  amountPaise: number,
+): PaymentOrderRecord | null {
+  const existing = getPaymentOrderStore().find(
+    (item) =>
+      item.invoiceId === invoiceId &&
+      item.amountPaise === amountPaise &&
+      item.status === "created",
+  );
+  return existing ? { ...existing } : null;
+}
+
 export function reconcileRazorpayWebhook(input: {
   eventType: string;
   webhookEventId: string;
   razorpayOrderId: string;
   razorpayPaymentId: string;
   amountPaise?: number;
+  currency?: string;
 }): {
   ok: true;
   idempotentDuplicate: boolean;
@@ -3789,14 +3815,17 @@ export function reconcileRazorpayWebhook(input: {
   invoice?: InvoiceRecord;
 } | {
   ok: false;
+  status: 400 | 404 | 409 | 422;
   error: string;
 } {
+  const cleanPaymentId = input.razorpayPaymentId.trim();
+  const cleanCurrency = input.currency?.trim().toUpperCase() ?? "";
   const orders = getPaymentOrderStore();
   const duplicateByEvent = orders.find(
     (item) =>
       (input.webhookEventId && item.webhookEventId === input.webhookEventId) ||
-      (input.razorpayPaymentId &&
-        item.razorpayPaymentId === input.razorpayPaymentId &&
+      (cleanPaymentId &&
+        item.razorpayPaymentId === cleanPaymentId &&
         item.status === "paid"),
   );
   if (duplicateByEvent) {
@@ -3811,20 +3840,69 @@ export function reconcileRazorpayWebhook(input: {
 
   const order = orders.find((item) => item.razorpayOrderId === input.razorpayOrderId);
   if (!order) {
-    return { ok: false, error: "Matching Razorpay order was not found in YCS billing ledger." };
+    return {
+      ok: false,
+      status: 404,
+      error: "Matching Razorpay order was not found in YCS billing ledger.",
+    };
   }
 
-  if (
-    typeof input.amountPaise === "number" &&
-    Number.isFinite(input.amountPaise) &&
-    input.amountPaise !== order.amountPaise
-  ) {
-    return { ok: false, error: "Webhook payment amount mismatch against server order amount." };
+  const isSuccessEvent = input.eventType !== "payment.failed";
+  if (isSuccessEvent) {
+    if (!cleanPaymentId) {
+      return {
+        ok: false,
+        status: 422,
+        error: "Webhook payment event is missing razorpay_payment_id.",
+      };
+    }
+    if (cleanCurrency !== "INR") {
+      return {
+        ok: false,
+        status: 422,
+        error: "Webhook payment currency must be INR for YCS settlement.",
+      };
+    }
+    if (
+      typeof input.amountPaise !== "number" ||
+      !Number.isInteger(input.amountPaise) ||
+      input.amountPaise <= 0 ||
+      input.amountPaise !== order.amountPaise
+    ) {
+      return {
+        ok: false,
+        status: 422,
+        error: "Webhook payment amount missing or mismatched against server order amount.",
+      };
+    }
+  } else {
+    if (cleanCurrency && cleanCurrency !== "INR") {
+      return {
+        ok: false,
+        status: 422,
+        error: "Webhook payment currency must be INR.",
+      };
+    }
+    if (
+      typeof input.amountPaise === "number" &&
+      Number.isFinite(input.amountPaise) &&
+      input.amountPaise !== order.amountPaise
+    ) {
+      return {
+        ok: false,
+        status: 422,
+        error: "Webhook payment amount mismatch against server order amount.",
+      };
+    }
   }
 
   const invoice = getInvoiceStore().find((i) => i.id === order.invoiceId);
   if (!invoice) {
-    return { ok: false, error: "Referenced GST invoice was not found." };
+    return {
+      ok: false,
+      status: 404,
+      error: "Referenced GST invoice was not found.",
+    };
   }
 
   const nowIso = new Date().toISOString();
@@ -3832,7 +3910,7 @@ export function reconcileRazorpayWebhook(input: {
   if (input.eventType === "payment.failed") {
     order.status = "failed";
     order.webhookEventId = input.webhookEventId;
-    order.razorpayPaymentId = input.razorpayPaymentId || order.razorpayPaymentId;
+    order.razorpayPaymentId = cleanPaymentId || order.razorpayPaymentId;
     order.signatureVerified = true;
 
     appendAuditLog(
@@ -3850,14 +3928,22 @@ export function reconcileRazorpayWebhook(input: {
     };
   }
 
+  if (invoice.status === "Paid" || order.status === "paid") {
+    return {
+      ok: false,
+      status: 409,
+      error: "Invoice has already been settled and cannot be overwritten by a duplicate order.",
+    };
+  }
+
   order.status = "paid";
   order.signatureVerified = true;
   order.webhookEventId = input.webhookEventId;
-  order.razorpayPaymentId = input.razorpayPaymentId;
+  order.razorpayPaymentId = cleanPaymentId;
   order.settledAt = nowIso;
 
   invoice.status = "Paid";
-  invoice.paymentReference = input.razorpayPaymentId || order.razorpayOrderId;
+  invoice.paymentReference = cleanPaymentId || order.razorpayOrderId;
 
   appendAuditLog(
     "Razorpay Webhook",
@@ -4103,6 +4189,7 @@ export function eraseUserPersonalDataFromStore(input: {
     if (doc.ownerEmail.trim().toLowerCase() === cleanEmail) {
       deletedDocumentKeys.push({ bucket: doc.bucket, objectKey: doc.objectKey });
       if (globalForYcsStore.__ycsDocumentBlobs) {
+        delete globalForYcsStore.__ycsDocumentBlobs[doc.id];
         delete globalForYcsStore.__ycsDocumentBlobs[doc.objectKey];
       }
     } else {

@@ -18,6 +18,7 @@ describe("Security headers & incident observability", () => {
     expect(prodMap.get("Strict-Transport-Security")).toContain("max-age=31536000");
     expect(buildContentSecurityPolicy(true)).toContain("frame-ancestors 'none'");
     expect(buildContentSecurityPolicy(true)).toContain("upgrade-insecure-requests");
+    expect(buildContentSecurityPolicy(true)).not.toContain("'unsafe-eval'");
 
     const devHeaders = getSecurityHeaders(false);
     const devMap = new Map(devHeaders.map((h) => [h.key, h.value]));
@@ -25,6 +26,7 @@ describe("Security headers & incident observability", () => {
     expect(devMap.has("Strict-Transport-Security")).toBe(false);
     expect(devMap.get("X-Content-Type-Options")).toBe("nosniff");
     expect(buildContentSecurityPolicy(false)).not.toContain("frame-ancestors 'none'");
+    expect(buildContentSecurityPolicy(false)).toContain("'unsafe-eval'");
   });
 
   it("redacts connection strings, bearer secrets, provider tokens, and email addresses from incident telemetry", () => {

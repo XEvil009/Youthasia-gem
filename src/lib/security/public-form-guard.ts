@@ -22,6 +22,7 @@ export type PublicFormKey =
   | "application"
   | "training"
   | "employer_requirement"
+  | "job_alert"
   | "captcha_mint";
 
 interface MemoryRateBucket {
@@ -42,6 +43,7 @@ const FORM_RATE_POLICIES: Record<
   application: { maxIpHits: 8, maxEmailHits: 5, maxCaptchaFailures: 10 },
   training: { maxIpHits: 6, maxEmailHits: 4, maxCaptchaFailures: 10 },
   employer_requirement: { maxIpHits: 6, maxEmailHits: 4, maxCaptchaFailures: 10 },
+  job_alert: { maxIpHits: 6, maxEmailHits: 4, maxCaptchaFailures: 10 },
   captcha_mint: { maxIpHits: 40, maxEmailHits: 40, maxCaptchaFailures: 20 },
 };
 

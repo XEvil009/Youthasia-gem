@@ -53,7 +53,7 @@ export default async function IndustriesPage() {
                 return (
                   <article
                     key={industry.id}
-                    className="flex flex-col justify-between rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-6 sm:p-8"
+                    className="group ycs-job-card-motion flex flex-col justify-between rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-6 hover:bg-white sm:p-8"
                   >
                     <div>
                       <p className="text-xs font-medium text-[var(--ycs-color-muted)]">
@@ -67,7 +67,7 @@ export default async function IndustriesPage() {
                       <h2 className="mt-2 font-display text-2xl font-semibold text-[var(--ycs-color-primary)] sm:text-3xl">
                         <Link
                           href={`/industries/${industry.slug}`}
-                          className="hover:underline underline-offset-4"
+                          className="transition-colors duration-200 hover:text-[var(--ycs-color-accent-ink)] hover:underline underline-offset-4"
                         >
                           {industry.name}
                         </Link>
@@ -88,10 +88,10 @@ export default async function IndustriesPage() {
                     <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--ycs-color-border)] pt-4 text-xs">
                       <Link
                         href={`/industries/${industry.slug}`}
-                        className="inline-flex items-center gap-1.5 font-semibold text-[var(--ycs-color-primary)] hover:underline underline-offset-4 whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 font-semibold text-[var(--ycs-color-primary)] transition-colors duration-200 hover:text-[var(--ycs-color-accent-ink)] hover:underline underline-offset-4 whitespace-nowrap"
                       >
                         <span>Inspect sector details &amp; jobs</span>
-                        <ArrowRightIcon className="h-3.5 w-3.5" />
+                        <ArrowRightIcon className="h-3.5 w-3.5 transition-transform duration-200 ease-out group-hover:translate-x-0.5" />
                       </Link>
                       <Link
                         href="/for-employers"

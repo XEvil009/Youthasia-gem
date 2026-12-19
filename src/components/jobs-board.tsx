@@ -10,6 +10,7 @@ import type {
   WorkMode,
 } from "@/modules/platform/types";
 import { ArrowRightIcon, BookmarkIcon, SearchIcon } from "./icons";
+import { JobAlertsBox } from "./job-alerts-box";
 import { JobsLocationMap } from "./maps/jobs-location-map";
 import { useWorkspaceStore } from "./workspace-store-provider";
 
@@ -342,7 +343,7 @@ export function JobsBoard() {
             return (
               <article
                 key={job.id}
-                className="flex flex-col justify-between rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6"
+                className="group ycs-job-card-motion flex flex-col justify-between rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-white p-6"
               >
                 <div>
                   <div className="flex items-start justify-between gap-4">
@@ -355,7 +356,7 @@ export function JobsBoard() {
                       <h2 className="mt-1.5 text-lg font-semibold text-[var(--ycs-color-primary)]">
                         <Link
                           href={`/jobs/${job.slug}`}
-                          className="hover:underline underline-offset-4"
+                          className="transition-colors duration-200 hover:text-[var(--ycs-color-accent-ink)] hover:underline underline-offset-4"
                         >
                           {job.title}
                         </Link>
@@ -402,10 +403,10 @@ export function JobsBoard() {
 
                   <Link
                     href={`/jobs/${job.slug}`}
-                    className="inline-flex items-center gap-1 rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 rounded-[var(--ycs-radius-control)] bg-[var(--ycs-color-primary)] px-4 py-2 text-xs font-semibold text-white transition-colors duration-200 hover:bg-[var(--ycs-color-primary-hover)] whitespace-nowrap shrink-0"
                   >
                     <span>{hasApplied ? "View Application" : "View & Apply"}</span>
-                    <ArrowRightIcon className="h-3.5 w-3.5" />
+                    <ArrowRightIcon className="h-3.5 w-3.5 transition-transform duration-200 ease-out group-hover:translate-x-0.5" />
                   </Link>
                 </div>
               </article>
@@ -413,6 +414,8 @@ export function JobsBoard() {
           })}
         </div>
       )}
+
+      <JobAlertsBox />
     </div>
   );
 }

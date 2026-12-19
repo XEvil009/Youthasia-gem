@@ -25,16 +25,18 @@ test.describe("YCS Public Routes, FAQ & Fail-Closed Security Gates", () => {
     expect(healthJson.internationalRecruitmentEnabled).toBe(false);
 
     for (const route of ["/", "/jobs", "/for-employers", "/blog", "/contact", "/portal"]) {
-      const response = await page.goto(route, { waitUntil: "domcontentloaded" });
+      const response = await page.goto(route, { waitUntil: "load" });
       expect(response?.status()).toBe(200);
     }
 
-    // Verify homepage interactive FAQ accordion opens and closes cleanly
-    await page.goto("/", { waitUntil: "domcontentloaded" });
+    // Verify homepage interactive FAQ accordion opens and closes cleanly after hydration
+    await page.goto("/", { waitUntil: "load" });
     const firstFaqButton = page.locator("section#faq button").first();
     await expect(firstFaqButton).toBeVisible();
-    await firstFaqButton.click();
-    await expect(firstFaqButton).toHaveAttribute("aria-expanded", "true");
+    await expect(async () => {
+      await firstFaqButton.click();
+      await expect(firstFaqButton).toHaveAttribute("aria-expanded", "true");
+    }).toPass({ timeout: 5_000 });
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);

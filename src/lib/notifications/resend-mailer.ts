@@ -91,6 +91,22 @@ export type TransactionalEmailTemplate =
       referenceCode: string;
       leaveType: string;
       status: string;
+    }
+  | {
+      kind: "job_alert_subscription_confirmed";
+      industry: string;
+      preferredCity?: string;
+      unsubscribeUrl: string;
+    }
+  | {
+      kind: "job_alert_new_vacancy";
+      jobTitle: string;
+      employerDisplay: string;
+      industry: string;
+      city: string;
+      compensationLabel: string;
+      jobUrl: string;
+      unsubscribeUrl: string;
     };
 
 const globalForMailer = globalThis as typeof globalThis & {
@@ -359,6 +375,45 @@ export function renderTransactionalEmail(
       headline = `Hello ${template.recipientName},`;
       bodyLine = `Your ${template.leaveType} request (${template.referenceCode}) status is now ${template.status}.`;
       detailLine = "Review your updated schedule inside the YCS Portal.";
+      break;
+    }
+    case "job_alert_subscription_confirmed": {
+      const cityNote = template.preferredCity ? ` (${template.preferredCity})` : "";
+      if (locale === "bn") {
+        subject = `YCS জব অ্যালার্ট সক্রিয় হয়েছে — ${template.industry}`;
+        headline = "নমস্কার,";
+        bodyLine = `আপনি "${template.industry}"${cityNote} বিভাগের নতুন অনুমোদিত চাকরির বিজ্ঞপ্তির ইমেইল অ্যালার্টে সফলভাবে সাবস্ক্রাইব করেছেন।`;
+        detailLine = `আনসাবস্ক্রাইব করতে ভিজিট করুন: ${template.unsubscribeUrl}`;
+      } else if (locale === "hi") {
+        subject = `YCS जॉब अलर्ट सक्रिय — ${template.industry}`;
+        headline = "नमस्ते,";
+        bodyLine = `आपने "${template.industry}"${cityNote} क्षेत्र की नई स्वीकृत रिक्तियों के लिए ईमेल अलर्ट की सदस्यता सफलतापूर्वक ले ली है।`;
+        detailLine = `सदस्यता समाप्त करने के लिए लिंक: ${template.unsubscribeUrl}`;
+      } else {
+        subject = `YCS Job Alerts Active — ${template.industry}`;
+        headline = "Hello,";
+        bodyLine = `You are subscribed to email alerts when new verified vacancies open in ${template.industry}${cityNote}.`;
+        detailLine = `Unsubscribe anytime: ${template.unsubscribeUrl}`;
+      }
+      break;
+    }
+    case "job_alert_new_vacancy": {
+      if (locale === "bn") {
+        subject = `নতুন চাকরি (${template.industry}): ${template.jobTitle} — ${template.city}`;
+        headline = "নতুন অনুমোদিত শূন্যপদ";
+        bodyLine = `${template.employerDisplay} "${template.jobTitle}" (${template.city}) পদের জন্য আবেদন গ্রহণ করছে। বেতন: ${template.compensationLabel}।`;
+        detailLine = `বিস্তারিত দেখুন ও আবেদন করুন: ${template.jobUrl} · আনসাবস্ক্রাইব: ${template.unsubscribeUrl}`;
+      } else if (locale === "hi") {
+        subject = `नई रिक्ति (${template.industry}): ${template.jobTitle} — ${template.city}`;
+        headline = "नई स्वीकृत रिक्ति";
+        bodyLine = `${template.employerDisplay} "${template.jobTitle}" (${template.city}) पद के लिए आवेदन आमंत्रित कर रहा है। वेतन: ${template.compensationLabel}।`;
+        detailLine = `देखें और आवेदन करें: ${template.jobUrl} · अनसब्सक्राइब: ${template.unsubscribeUrl}`;
+      } else {
+        subject = `New ${template.industry} Vacancy: ${template.jobTitle} (${template.city})`;
+        headline = `New approved role in ${template.industry}`;
+        bodyLine = `${template.employerDisplay} is hiring a ${template.jobTitle} in ${template.city}. Compensation: ${template.compensationLabel}.`;
+        detailLine = `View & Apply: ${template.jobUrl} · Unsubscribe: ${template.unsubscribeUrl}`;
+      }
       break;
     }
   }

@@ -18,7 +18,7 @@ test.describe("YCS Auth Hardening & Portal Security Gates", () => {
     expect(bootstrapRes.status()).toBe(403);
 
     // 2. Register via UI -> must NOT reveal verification code and must gate operational workspace
-    await page.goto("/portal", { waitUntil: "domcontentloaded" });
+    await page.goto("/portal", { waitUntil: "load" });
 
     const registerResponsePromise = page.waitForResponse(
       (res) =>
@@ -27,7 +27,11 @@ test.describe("YCS Auth Hardening & Portal Security Gates", () => {
     );
 
     const registerTab = page.getByRole("tab", { name: /create account/i });
-    await registerTab.click();
+    await expect(registerTab).toBeVisible();
+    await expect(async () => {
+      await registerTab.click();
+      await expect(page.locator("#auth-reg-name")).toBeVisible({ timeout: 1_500 });
+    }).toPass({ timeout: 5_000 });
 
     await page.locator("#auth-reg-name").fill("E2E Candidate Tester");
     await page.locator("#auth-reg-email").fill(uniqueEmail);

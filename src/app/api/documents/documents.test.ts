@@ -34,8 +34,14 @@ import {
 import { GET as downloadDocument } from "./download/route";
 import {
   createSignedDownloadToken,
+  isSafeDocumentObjectKey,
   validateUploadedDocument,
 } from "@/lib/storage/private-documents";
+import {
+  createJob,
+  createJobApplication,
+  updateApplicationStage,
+} from "@/modules/platform/store";
 
 function resetTestGlobals() {
   const g = globalThis as typeof globalThis & {
@@ -307,5 +313,146 @@ describe("private documents upload validation, org isolation, signed downloads &
       }),
     );
     expect(candADelete.status).toBe(200);
+  });
+
+  it("blocks magic-byte spoofing, unsafe object keys, pre-shortlist CV access, and SHA-256 download tampering", async () => {
+    // Magic-byte spoofing: .pdf extension with ELF/PE/script bytes must fail
+    expect(
+      validateUploadedDocument({
+        fileName: "spoofed.pdf",
+        mimeType: "application/pdf",
+        buffer: Buffer.from("<html><script>alert(1)</script></html>"),
+      }).ok,
+    ).toBe(false);
+
+    // Path traversal / unsafe object key protection
+    expect(isSafeDocumentObjectKey("candidate_cv/2026-12/doc-1.pdf")).toBe(true);
+    expect(isSafeDocumentObjectKey("../etc/passwd")).toBe(false);
+    expect(isSafeDocumentObjectKey("candidate_cv/../../secret.pdf")).toBe(false);
+    expect(isSafeDocumentObjectKey("/etc/passwd")).toBe(false);
+    expect(isSafeDocumentObjectKey("candidate_cv\\secret.pdf")).toBe(false);
+
+    const cand = await createVerifiedCandidate("cv-stage@example.org", "Stage Candidate");
+    const emp = await createActiveEmployer("emp-stage@example.org", "Damodar Logistics Pvt Ltd");
+
+    const jobRes = createJob({
+      title: "QA Automation Lead",
+      organizationId: emp.user.organizationId,
+      employerDisplay: "Damodar Logistics Pvt Ltd",
+      city: "Kolkata",
+      summary: "Senior QA automation engineering role for logistics portals.",
+    });
+    expect(jobRes.ok).toBe(true);
+    if (!jobRes.ok) return;
+
+    const appRes = createJobApplication({
+      jobId: jobRes.record.id,
+      candidateName: "Stage Candidate",
+      candidateEmail: cand.user.email,
+      candidateUserId: cand.user.id,
+      candidatePhone: "+91 9830012345",
+      currentLocation: "Kolkata",
+      experienceYears: "5",
+      noticePeriod: "30 days",
+      cvSummary: "Senior QA automation engineer with 5 years of Playwright and API testing experience.",
+      consentAccepted: true,
+    });
+    expect(appRes.ok).toBe(true);
+    if (!appRes.ok) return;
+
+    const cvPayload = "%PDF-1.4\n%Verified Stage CV\n%%EOF";
+    const cvUpload = await postDocument(
+      new NextRequest("http://localhost:3000/api/documents", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cand.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          fileName: "stage-cv.pdf",
+          mimeType: "application/pdf",
+          contentBase64: Buffer.from(cvPayload).toString("base64"),
+          category: "candidate_cv",
+          applicationId: appRes.record.id,
+        }),
+      }),
+    );
+    expect(cvUpload.status).toBe(201);
+    const { document: cvDoc } = (await cvUpload.json()) as { document: { id: string } };
+
+    // Employer cannot view or download CV while application stage is "Submitted"
+    const preShortlistSigned = await getDocuments(
+      new NextRequest(
+        `http://localhost:3000/api/documents?signedId=${encodeURIComponent(cvDoc.id)}`,
+        { headers: { Authorization: `Bearer ${emp.token}` } },
+      ),
+    );
+    expect(preShortlistSigned.status).toBe(404);
+
+    // Employer cannot view statement_archive uploaded for internal billing archive
+    const admin = await bootstrapFirstAdmin({
+      email: "doc-stage-admin@ycs.example.org",
+      fullName: "Stage Admin",
+      password: "AdminPassword#2026",
+      bootstrapToken: "DocsBootstrap#2026",
+    });
+    expect(admin.ok).toBe(true);
+    if (!admin.ok || !admin.token) return;
+
+    const stmtUpload = await postDocument(
+      new NextRequest("http://localhost:3000/api/documents", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${admin.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          fileName: "internal-audit-stmt.pdf",
+          mimeType: "application/pdf",
+          contentBase64: Buffer.from("%PDF-1.4\n%Internal\n%%EOF").toString("base64"),
+          category: "statement_archive",
+          organizationId: emp.user.organizationId,
+        }),
+      }),
+    );
+    expect(stmtUpload.status).toBe(201);
+    const { document: stmtDoc } = (await stmtUpload.json()) as { document: { id: string } };
+    const empStmtSigned = await getDocuments(
+      new NextRequest(
+        `http://localhost:3000/api/documents?signedId=${encodeURIComponent(stmtDoc.id)}`,
+        { headers: { Authorization: `Bearer ${emp.token}` } },
+      ),
+    );
+    expect(empStmtSigned.status).toBe(404);
+
+    // Advance stage to "Shortlisted" -> employer can now access CV
+    updateApplicationStage(appRes.record.id, "Shortlisted");
+    const postShortlistSigned = await getDocuments(
+      new NextRequest(
+        `http://localhost:3000/api/documents?signedId=${encodeURIComponent(cvDoc.id)}`,
+        { headers: { Authorization: `Bearer ${emp.token}` } },
+      ),
+    );
+    expect(postShortlistSigned.status).toBe(200);
+    const { signedUrl } = (await postShortlistSigned.json()) as { signedUrl: string };
+    const okDownload = await downloadDocument(
+      new NextRequest(`http://localhost:3000${signedUrl}`),
+    );
+    expect(okDownload.status).toBe(200);
+
+    // Simulate tampered stored bytes failing SHA-256 integrity check -> 422
+    const g = globalThis as typeof globalThis & {
+      __ycsDocumentBlobs?: Record<string, { base64: string; mimeType: string; fileName: string }>;
+    };
+    if (g.__ycsDocumentBlobs?.[cvDoc.id]) {
+      g.__ycsDocumentBlobs[cvDoc.id] = {
+        ...g.__ycsDocumentBlobs[cvDoc.id],
+        base64: Buffer.from("%PDF-1.4\n%TAMPERED\n%%EOF").toString("base64"),
+      };
+    }
+    const tamperedDownload = await downloadDocument(
+      new NextRequest(`http://localhost:3000${signedUrl}`),
+    );
+    expect(tamperedDownload.status).toBe(422);
   });
 });

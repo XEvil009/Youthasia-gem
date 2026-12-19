@@ -11,6 +11,7 @@ import {
 } from "@/lib/database/scoped-queries";
 import {
   databaseErrorResponse,
+  dbFindOpenPaymentOrderForInvoice,
   isDatabaseConfigured,
   syncMutationBundleToPostgres,
 } from "@/lib/database/ycs-repository";
@@ -18,6 +19,7 @@ import { createRazorpayGatewayOrder } from "@/lib/payments/razorpay";
 import {
   captureWorkspaceSnapshot,
   createPaymentOrderForInvoice,
+  findOpenPaymentOrderForInvoice,
   getActiveEmployerOrganizationIds,
   getInvoiceById,
   getLatestAuditLogs,
@@ -168,6 +170,28 @@ export async function POST(request: NextRequest) {
   }
 
   const authoritativeAmountPaise = Math.round(invoice.totalInr * 100);
+  let existingOpenOrder: Awaited<ReturnType<typeof dbFindOpenPaymentOrderForInvoice>> = null;
+  try {
+    existingOpenOrder = dbConfigured
+      ? await dbFindOpenPaymentOrderForInvoice(invoice.id, authoritativeAmountPaise)
+      : findOpenPaymentOrderForInvoice(invoice.id, authoritativeAmountPaise);
+  } catch (error) {
+    return databaseErrorResponse(error);
+  }
+
+  if (existingOpenOrder) {
+    return NextResponse.json(
+      {
+        paymentOrder: existingOpenOrder,
+        checkoutKeyId: process.env.RAZORPAY_KEY_ID?.trim() || "rzp_test_ycs_preview",
+        idempotentReuse: true,
+        confirmationPolicy:
+          "Payment completion is confirmed solely by signed Razorpay webhook delivery.",
+      },
+      { status: 200 },
+    );
+  }
+
   const gatewayResult = await createRazorpayGatewayOrder({
     invoiceNumber: invoice.invoiceNumber,
     amountPaise: authoritativeAmountPaise,

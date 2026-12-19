@@ -383,6 +383,7 @@ describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliat
       razorpayOrderId: "order_test_991",
       razorpayPaymentId: "pay_test_991",
       amountPaise: invRes.record.totalInr * 100,
+      currency: "INR",
     });
     expect(firstSettlement.ok).toBe(true);
     if (!firstSettlement.ok) return;
@@ -396,6 +397,7 @@ describe("Production Readiness: Storage, Resend Templates & Razorpay Reconciliat
       razorpayOrderId: "order_test_991",
       razorpayPaymentId: "pay_test_991",
       amountPaise: invRes.record.totalInr * 100,
+      currency: "INR",
     });
     expect(duplicateSettlement.ok).toBe(true);
     if (duplicateSettlement.ok) {

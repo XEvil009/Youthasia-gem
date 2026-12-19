@@ -129,7 +129,7 @@ export default async function IndustryDetailPage({
                     {sectorJobs.map((job) => (
                       <article
                         key={job.id}
-                        className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-6"
+                        className="group ycs-job-card-motion rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-6 hover:bg-white"
                       >
                         <p className="text-xs font-medium text-[var(--ycs-color-muted)]">
                           <span>{job.employerDisplay}</span>
@@ -143,7 +143,7 @@ export default async function IndustryDetailPage({
                         <h3 className="mt-1.5 font-display text-2xl font-semibold text-[var(--ycs-color-primary)]">
                           <Link
                             href={`/jobs/${job.slug}`}
-                            className="hover:underline underline-offset-4"
+                            className="transition-colors duration-200 hover:text-[var(--ycs-color-accent-ink)] hover:underline underline-offset-4"
                           >
                             {job.title}
                           </Link>
@@ -157,10 +157,10 @@ export default async function IndustryDetailPage({
                           </span>
                           <Link
                             href={`/jobs/${job.slug}`}
-                            className="inline-flex items-center gap-1.5 font-semibold text-[var(--ycs-color-primary)] hover:underline underline-offset-4 whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 font-semibold text-[var(--ycs-color-primary)] transition-colors duration-200 hover:text-[var(--ycs-color-accent-ink)] hover:underline underline-offset-4 whitespace-nowrap"
                           >
                             <span>View &amp; Apply</span>
-                            <ArrowRightIcon className="h-3.5 w-3.5" />
+                            <ArrowRightIcon className="h-3.5 w-3.5 transition-transform duration-200 ease-out group-hover:translate-x-0.5" />
                           </Link>
                         </div>
                       </article>

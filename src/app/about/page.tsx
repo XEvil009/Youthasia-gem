@@ -2,8 +2,10 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { ArrowRightIcon } from "@/components/icons";
 import { MediaFrame } from "@/components/media-frame";
+import { MetricStatsGrid, type MetricStatItem } from "@/components/metric-stats-grid";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { YCS_SERVICES, YCS_TRAINING_PROGRAMMES } from "@/modules/platform/data";
 
 export const metadata: Metadata = {
   title: "About YCS",
@@ -32,6 +34,34 @@ const PRINCIPLES = [
       "Candidates never pay unapproved placement fees, and public application forms collect only suitability details. Sensitive verification records stay confined to role-authorized portal workflows.",
   },
 ] as const;
+
+const ABOUT_METRICS: readonly MetricStatItem[] = [
+  {
+    id: "about-corridors",
+    label: "Regional Corridors",
+    value: 6,
+    detail: "Kolkata, Howrah, Durgapur, Dankuni, Haldia, and Siliguri hubs.",
+  },
+  {
+    id: "about-services",
+    label: "Workforce Services",
+    value: YCS_SERVICES.length,
+    detail: "Dedicated hiring, staffing, payroll, and compliance disciplines.",
+  },
+  {
+    id: "about-programmes",
+    label: "Training Programmes",
+    value: YCS_TRAINING_PROGRAMMES.length,
+    detail: "Structured skill-readiness and placement preparation cohorts.",
+  },
+  {
+    id: "about-gst",
+    label: "GST Billing Standard",
+    value: 18,
+    suffix: "%",
+    detail: "Transparent INR tax invoicing with full statutory breakup.",
+  },
+];
 
 export default function AboutPage() {
   return (
@@ -76,6 +106,19 @@ export default function AboutPage() {
           </div>
         </section>
 
+        <section
+          aria-label="Operational coverage metrics"
+          className="border-b border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] py-10 sm:py-12"
+        >
+          <div className="mx-auto max-w-[1200px] px-5 sm:px-8">
+            <MetricStatsGrid
+              items={ABOUT_METRICS}
+              surface="white"
+              ariaLabel="Youthasia operational statistics"
+            />
+          </div>
+        </section>
+
         <section className="border-b border-[var(--ycs-color-border)] bg-white py-14 sm:py-16">
           <div className="mx-auto max-w-[1200px] px-5 sm:px-8">
             <div className="max-w-2xl">
@@ -91,7 +134,7 @@ export default function AboutPage() {
               {PRINCIPLES.map((item) => (
                 <article
                   key={item.number}
-                  className="rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-6"
+                  className="ycs-stat-card-motion rounded-[var(--ycs-radius-card)] border border-[var(--ycs-color-border)] bg-[var(--ycs-color-surface)] p-6 hover:bg-white"
                 >
                   <p className="font-mono-tabular text-xs font-semibold text-[var(--ycs-color-accent-ink)]">
                     {item.number}

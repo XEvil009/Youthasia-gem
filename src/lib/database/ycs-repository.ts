@@ -160,6 +160,7 @@ export interface PersistedAuthAccount {
   mfaSecretEncrypted?: string | null;
   mfaRecoveryHashes?: string[];
   mfaLastStep?: number | null;
+  tokenVersion?: number;
   createdAt: string;
 }
 
@@ -210,7 +211,7 @@ export type RazorpayWebhookPostgresResult =
     }
   | {
       ok: false;
-      status: 400 | 404 | 422;
+      status: 400 | 404 | 409 | 422;
       error: string;
     };
 
@@ -432,6 +433,7 @@ interface DbAuthRow extends QueryResultRow {
   mfa_secret_encrypted: string | null;
   mfa_recovery_hashes: unknown;
   mfa_last_step: string | number | null;
+  token_version?: number | null;
   created_at: Date | string;
 }
 
@@ -439,7 +441,7 @@ const AUTH_SELECT_COLUMNS = `id, email, full_name, organization_id, organization
   email_verified, password_hash, verification_code_hash,
   verification_expires_at, verification_attempts,
   reset_token_hash, reset_expires_at, reset_attempts,
-  mfa_enabled, mfa_secret_encrypted, mfa_recovery_hashes, mfa_last_step, created_at`;
+  mfa_enabled, mfa_secret_encrypted, mfa_recovery_hashes, mfa_last_step, token_version, created_at`;
 
 function mapAuthRow(row: DbAuthRow): PersistedAuthAccount {
   const rawRecovery = Array.isArray(row.mfa_recovery_hashes)
@@ -449,6 +451,7 @@ function mapAuthRow(row: DbAuthRow): PersistedAuthAccount {
     row.mfa_last_step !== null && row.mfa_last_step !== undefined
       ? Number(row.mfa_last_step)
       : null;
+  const rawTokenVersion = Number(row.token_version ?? 1);
 
   return {
     id: row.id,
@@ -472,6 +475,8 @@ function mapAuthRow(row: DbAuthRow): PersistedAuthAccount {
     mfaSecretEncrypted: row.mfa_secret_encrypted ?? null,
     mfaRecoveryHashes: rawRecovery,
     mfaLastStep: Number.isFinite(lastStepNum) ? lastStepNum : null,
+    tokenVersion:
+      Number.isFinite(rawTokenVersion) && rawTokenVersion > 0 ? rawTokenVersion : 1,
     createdAt: toIsoTimestamp(row.created_at),
   };
 }
@@ -641,6 +646,7 @@ export async function dbUpdateAuthAccountStatus(
   const res = await executeParameterizedSql<DbAuthRow>(
     `UPDATE private.ycs_auth_accounts
      SET account_status = $2,
+         token_version = CASE WHEN $2 = 'suspended' THEN token_version + 1 ELSE token_version END,
          updated_at = now()
      WHERE id = $1
      RETURNING ${AUTH_SELECT_COLUMNS}`,
@@ -711,6 +717,7 @@ export async function dbCompletePasswordReset(
          reset_token_hash = NULL,
          reset_expires_at = NULL,
          reset_attempts = 0,
+         token_version = token_version + 1,
          updated_at = now()
      WHERE id = $1
      RETURNING ${AUTH_SELECT_COLUMNS}`,
@@ -735,6 +742,7 @@ export async function dbSetMfaConfiguration(
          mfa_secret_encrypted = $3,
          mfa_recovery_hashes = $4::jsonb,
          mfa_last_step = $5,
+         token_version = CASE WHEN $2 = false THEN token_version + 1 ELSE token_version END,
          updated_at = now()
      WHERE id = $1
      RETURNING ${AUTH_SELECT_COLUMNS}`,
@@ -2291,32 +2299,150 @@ export function mapInvoiceRow(r: QueryResultRow): InvoiceRecord {
   };
 }
 
+export async function dbFindOpenPaymentOrderForInvoice(
+  invoiceId: string,
+  amountPaise: number,
+): Promise<PaymentOrderRecord | null | undefined> {
+  const res = await executeParameterizedSql(
+    `SELECT id, invoice_id, invoice_number, organization_id, client_organization,
+            razorpay_order_id, razorpay_payment_id, webhook_event_id,
+            amount_paise, currency, signature_verified, status,
+            created_at, settled_at
+     FROM private.ycs_payment_events
+     WHERE invoice_id = $1
+       AND amount_paise = $2
+       AND status = 'created'
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [invoiceId, amountPaise],
+    { operation: "find_open_payment_order" },
+  );
+  if (!res.ok) return res.skipped ? undefined : null;
+  return res.rows[0] ? mapPaymentOrderRow(res.rows[0]) : null;
+}
+
 export async function reconcileRazorpayWebhookInPostgres(input: {
   eventType: string;
   webhookEventId: string;
   razorpayOrderId: string;
   razorpayPaymentId: string;
   amountPaise?: number;
+  currency?: string;
 }): Promise<RazorpayWebhookPostgresResult | null> {
-  const txResult = await withPostgresTransaction(
-    "reconcile_razorpay_webhook",
-    async (client): Promise<RazorpayWebhookPostgresResult> => {
-      const duplicateRes = await client.query(
-        `SELECT id, invoice_id, invoice_number, organization_id, client_organization,
-                razorpay_order_id, razorpay_payment_id, webhook_event_id,
-                amount_paise, currency, signature_verified, status,
-                created_at, settled_at
-         FROM private.ycs_payment_events
-         WHERE ($1 <> '' AND webhook_event_id = $1)
-            OR ($2 <> '' AND razorpay_payment_id = $2 AND status = 'paid')
-         LIMIT 1
-         FOR UPDATE`,
-        [input.webhookEventId, input.razorpayPaymentId],
-      );
+  try {
+    const txResult = await withPostgresTransaction(
+      "reconcile_razorpay_webhook",
+      async (client): Promise<RazorpayWebhookPostgresResult> => {
+        const cleanPaymentId = input.razorpayPaymentId.trim();
+        const cleanCurrency = input.currency?.trim().toUpperCase() ?? "";
 
-      if (duplicateRes.rows[0]) {
-        const dupOrder = mapPaymentOrderRow(duplicateRes.rows[0]);
-        const dupInvRes = await client.query(
+        const duplicateRes = await client.query(
+          `SELECT id, invoice_id, invoice_number, organization_id, client_organization,
+                  razorpay_order_id, razorpay_payment_id, webhook_event_id,
+                  amount_paise, currency, signature_verified, status,
+                  created_at, settled_at
+           FROM private.ycs_payment_events
+           WHERE ($1 <> '' AND webhook_event_id = $1)
+              OR ($2 <> '' AND razorpay_payment_id = $2 AND status = 'paid')
+           LIMIT 1
+           FOR UPDATE`,
+          [input.webhookEventId, cleanPaymentId],
+        );
+
+        if (duplicateRes.rows[0]) {
+          const dupOrder = mapPaymentOrderRow(duplicateRes.rows[0]);
+          const dupInvRes = await client.query(
+            `SELECT id, invoice_number, organization_id, client_organization, service_description,
+                    sac_code, seller_state, place_of_supply_state, buyer_gstin,
+                    gst_rate_pct, cgst_inr, sgst_inr, igst_inr, tax_regime,
+                    subtotal_inr, gst_inr, total_inr, currency, due_date,
+                    payment_reference, status, issued_at
+             FROM private.ycs_invoices
+             WHERE id = $1
+             LIMIT 1`,
+            [dupOrder.invoiceId],
+          );
+          return {
+            ok: true,
+            idempotentDuplicate: true,
+            paymentOrder: dupOrder,
+            invoice: dupInvRes.rows[0] ? mapInvoiceRow(dupInvRes.rows[0]) : null,
+            clientContactEmail: null,
+          };
+        }
+
+        const orderRes = await client.query(
+          `SELECT id, invoice_id, invoice_number, organization_id, client_organization,
+                  razorpay_order_id, razorpay_payment_id, webhook_event_id,
+                  amount_paise, currency, signature_verified, status,
+                  created_at, settled_at
+           FROM private.ycs_payment_events
+           WHERE razorpay_order_id = $1
+           LIMIT 1
+           FOR UPDATE`,
+          [input.razorpayOrderId],
+        );
+
+        if (!orderRes.rows[0]) {
+          return {
+            ok: false,
+            status: 404,
+            error: "Matching Razorpay order was not found in YCS billing ledger.",
+          };
+        }
+
+        const order = mapPaymentOrderRow(orderRes.rows[0]);
+        const isSuccessEvent = input.eventType !== "payment.failed";
+
+        if (isSuccessEvent) {
+          if (!cleanPaymentId) {
+            return {
+              ok: false,
+              status: 422,
+              error: "Webhook payment event is missing razorpay_payment_id.",
+            };
+          }
+          if (cleanCurrency !== "INR") {
+            return {
+              ok: false,
+              status: 422,
+              error: "Webhook payment currency must be INR for YCS settlement.",
+            };
+          }
+          if (
+            typeof input.amountPaise !== "number" ||
+            !Number.isInteger(input.amountPaise) ||
+            input.amountPaise <= 0 ||
+            input.amountPaise !== order.amountPaise
+          ) {
+            return {
+              ok: false,
+              status: 422,
+              error: "Webhook payment amount missing or mismatched against server order amount.",
+            };
+          }
+        } else {
+          if (cleanCurrency && cleanCurrency !== "INR") {
+            return {
+              ok: false,
+              status: 422,
+              error: "Webhook payment currency must be INR.",
+            };
+          }
+          if (
+            typeof input.amountPaise === "number" &&
+            Number.isFinite(input.amountPaise) &&
+            input.amountPaise !== order.amountPaise
+          ) {
+            return {
+              ok: false,
+              status: 422,
+              error: "Webhook payment amount mismatch against server order amount.",
+            };
+          }
+        }
+
+        const invRes = await client.query(
           `SELECT id, invoice_number, organization_id, client_organization, service_description,
                   sac_code, seller_state, place_of_supply_state, buyer_gstin,
                   gst_rate_pct, cgst_inr, sgst_inr, igst_inr, tax_regime,
@@ -2324,118 +2450,73 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
                   payment_reference, status, issued_at
            FROM private.ycs_invoices
            WHERE id = $1
-           LIMIT 1`,
-          [dupOrder.invoiceId],
+           LIMIT 1
+           FOR UPDATE`,
+          [order.invoiceId],
         );
-        return {
-          ok: true,
-          idempotentDuplicate: true,
-          paymentOrder: dupOrder,
-          invoice: dupInvRes.rows[0] ? mapInvoiceRow(dupInvRes.rows[0]) : null,
-          clientContactEmail: null,
-        };
-      }
 
-      const orderRes = await client.query(
-        `SELECT id, invoice_id, invoice_number, organization_id, client_organization,
-                razorpay_order_id, razorpay_payment_id, webhook_event_id,
-                amount_paise, currency, signature_verified, status,
-                created_at, settled_at
-         FROM private.ycs_payment_events
-         WHERE razorpay_order_id = $1
-         LIMIT 1
-         FOR UPDATE`,
-        [input.razorpayOrderId],
-      );
+        if (!invRes.rows[0]) {
+          return {
+            ok: false,
+            status: 404,
+            error: "Referenced GST invoice was not found.",
+          };
+        }
 
-      if (!orderRes.rows[0]) {
-        return {
-          ok: false,
-          status: 404,
-          error: "Matching Razorpay order was not found in YCS billing ledger.",
-        };
-      }
+        const invoice = mapInvoiceRow(invRes.rows[0]);
+        const nowIso = new Date().toISOString();
+        const year = new Date().getFullYear();
 
-      const order = mapPaymentOrderRow(orderRes.rows[0]);
-      if (
-        typeof input.amountPaise === "number" &&
-        Number.isFinite(input.amountPaise) &&
-        input.amountPaise !== order.amountPaise
-      ) {
-        return {
-          ok: false,
-          status: 422,
-          error: "Webhook payment amount mismatch against server order amount.",
-        };
-      }
+        if (input.eventType === "payment.failed") {
+          const failedOrder: PaymentOrderRecord = {
+            ...order,
+            status: "failed",
+            webhookEventId: input.webhookEventId,
+            razorpayPaymentId: cleanPaymentId || order.razorpayPaymentId,
+            signatureVerified: true,
+          };
+          await upsertPaymentOrderWithClient(client, failedOrder);
+          await upsertAuditLogWithClient(client, {
+            id: generateUuidLikeId("aud"),
+            timestamp: nowIso,
+            actorRole: "Razorpay Webhook",
+            action: "RAZORPAY_PAYMENT_FAILED",
+            targetRef: invoice.invoiceNumber,
+            summary: `Recorded failed Razorpay payment attempt for order ${order.razorpayOrderId}.`,
+          });
+          return {
+            ok: true,
+            idempotentDuplicate: false,
+            paymentOrder: failedOrder,
+            invoice,
+            clientContactEmail: null,
+          };
+        }
 
-      const invRes = await client.query(
-        `SELECT id, invoice_number, organization_id, client_organization, service_description,
-                sac_code, seller_state, place_of_supply_state, buyer_gstin,
-                gst_rate_pct, cgst_inr, sgst_inr, igst_inr, tax_regime,
-                subtotal_inr, gst_inr, total_inr, currency, due_date,
-                payment_reference, status, issued_at
-         FROM private.ycs_invoices
-         WHERE id = $1
-         LIMIT 1
-         FOR UPDATE`,
-        [order.invoiceId],
-      );
+        if (invoice.status === "Paid" || order.status === "paid") {
+          return {
+            ok: false,
+            status: 409,
+            error: "Invoice has already been settled and cannot be overwritten by a duplicate order.",
+          };
+        }
 
-      if (!invRes.rows[0]) {
-        return {
-          ok: false,
-          status: 404,
-          error: "Referenced GST invoice was not found.",
-        };
-      }
-
-      const invoice = mapInvoiceRow(invRes.rows[0]);
-      const nowIso = new Date().toISOString();
-      const year = new Date().getFullYear();
-
-      if (input.eventType === "payment.failed") {
-        const failedOrder: PaymentOrderRecord = {
+        const paidOrder: PaymentOrderRecord = {
           ...order,
-          status: "failed",
-          webhookEventId: input.webhookEventId,
-          razorpayPaymentId: input.razorpayPaymentId || order.razorpayPaymentId,
+          status: "paid",
           signatureVerified: true,
+          webhookEventId: input.webhookEventId,
+          razorpayPaymentId: cleanPaymentId,
+          settledAt: nowIso,
         };
-        await upsertPaymentOrderWithClient(client, failedOrder);
-        await upsertAuditLogWithClient(client, {
-          id: generateUuidLikeId("aud"),
-          timestamp: nowIso,
-          actorRole: "Razorpay Webhook",
-          action: "RAZORPAY_PAYMENT_FAILED",
-          targetRef: invoice.invoiceNumber,
-          summary: `Recorded failed Razorpay payment attempt for order ${order.razorpayOrderId}.`,
-        });
-        return {
-          ok: true,
-          idempotentDuplicate: false,
-          paymentOrder: failedOrder,
-          invoice,
-          clientContactEmail: null,
+        const paidInvoice: InvoiceRecord = {
+          ...invoice,
+          status: "Paid",
+          paymentReference: cleanPaymentId || order.razorpayOrderId,
         };
-      }
 
-      const paidOrder: PaymentOrderRecord = {
-        ...order,
-        status: "paid",
-        signatureVerified: true,
-        webhookEventId: input.webhookEventId,
-        razorpayPaymentId: input.razorpayPaymentId,
-        settledAt: nowIso,
-      };
-      const paidInvoice: InvoiceRecord = {
-        ...invoice,
-        status: "Paid",
-        paymentReference: input.razorpayPaymentId || order.razorpayOrderId,
-      };
-
-      await upsertInvoiceWithClient(client, paidInvoice);
-      await upsertPaymentOrderWithClient(client, paidOrder);
+        await upsertInvoiceWithClient(client, paidInvoice);
+        await upsertPaymentOrderWithClient(client, paidOrder);
 
       await upsertAuditLogWithClient(client, {
         id: generateUuidLikeId("aud"),
@@ -2536,12 +2617,24 @@ export async function reconcileRazorpayWebhookInPostgres(input: {
         clientContactEmail,
       };
     },
-  );
+    );
 
-  if (!txResult.ok) {
-    return null;
+    if (!txResult.ok) {
+      return null;
+    }
+    return txResult.value;
+  } catch (err) {
+    const pgErr = err as { code?: string; cause?: { code?: string } };
+    const pgCode = pgErr?.code || pgErr?.cause?.code;
+    if (pgCode === "23505") {
+      return {
+        ok: false,
+        status: 409,
+        error: "Invoice has already been settled by a concurrent payment.",
+      };
+    }
+    throw err;
   }
-  return txResult.value;
 }
 
 /* ==================== DOMAIN-SCOPED HYDRATION (ZERO SELECT *, NO AUTO-SEED) ==================== */

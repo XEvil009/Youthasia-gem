@@ -103,6 +103,7 @@ export interface PublicAuthUser {
   emailVerified: boolean;
   mfaEnabled?: boolean;
   mfaRequiredByRole?: boolean;
+  tokenVersion?: number;
   memberships?: readonly SessionMembershipSummary[];
   createdAt: string;
 }
@@ -130,6 +131,7 @@ export interface SessionPayload {
   emailVerified: boolean;
   mfaEnabled?: boolean;
   mfaVerified?: boolean;
+  tv?: number;
   memberships?: readonly SessionMembershipSummary[];
   exp: number;
 }
@@ -154,6 +156,7 @@ const globalForAuth = globalThis as typeof globalThis & {
   __ycsAuthUsers?: AuthUserRecord[];
   __ycsStaffInvites?: StaffInviteRecord[];
   __ycsAuthRateLimits?: Map<string, MemoryRateBucket>;
+  __ycsConsumedMfaChallenges?: Map<string, number>;
 };
 
 function getSigningSecret(): Buffer {
@@ -189,6 +192,50 @@ function getMemoryRateStore(): Map<string, MemoryRateBucket> {
     globalForAuth.__ycsAuthRateLimits = new Map<string, MemoryRateBucket>();
   }
   return globalForAuth.__ycsAuthRateLimits;
+}
+
+function getConsumedMfaChallengeStore(): Map<string, number> {
+  if (!globalForAuth.__ycsConsumedMfaChallenges) {
+    globalForAuth.__ycsConsumedMfaChallenges = new Map<string, number>();
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const [k, exp] of globalForAuth.__ycsConsumedMfaChallenges.entries()) {
+    if (exp < nowSec) {
+      globalForAuth.__ycsConsumedMfaChallenges.delete(k);
+    }
+  }
+  return globalForAuth.__ycsConsumedMfaChallenges;
+}
+
+function isMfaChallengeConsumed(jti: string): boolean {
+  if (!jti) return false;
+  return getConsumedMfaChallengeStore().has(jti);
+}
+
+async function tryClaimMfaChallenge(jti: string, expUnix: number): Promise<boolean> {
+  if (!jti) return false;
+  const store = getConsumedMfaChallengeStore();
+  if (store.has(jti)) {
+    return false;
+  }
+  if (await isDatabaseConfigured()) {
+    const bucketKey = `mfa_jti:${jti}`;
+    const existing = await dbCheckRateLimit(bucketKey);
+    if (existing && !existing.allowed) {
+      return false;
+    }
+    const recorded = await dbRecordRateLimitFailure({
+      scopeKey: bucketKey,
+      windowMs: 10 * 60 * 1000,
+      maxAttempts: 2,
+      lockoutMs: 10 * 60 * 1000,
+    });
+    if (recorded && !recorded.allowed) {
+      return false;
+    }
+  }
+  store.set(jti, expUnix);
+  return true;
 }
 
 function sha256Digest(raw: string): Buffer {
@@ -562,6 +609,10 @@ export function signSessionToken(
     emailVerified: user.emailVerified,
     mfaEnabled: Boolean(user.mfaEnabled),
     mfaVerified: options?.mfaVerified ?? !user.mfaEnabled,
+    tv:
+      typeof user.tokenVersion === "number" && user.tokenVersion > 0
+        ? user.tokenVersion
+        : 1,
     ...(user.memberships ? { memberships: user.memberships } : {}),
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
   };
@@ -674,6 +725,7 @@ function signMfaChallengeToken(input: {
 }): string {
   return signHmacTokenPayload({
     tokenType: "mfa_challenge",
+    jti: randomUUID(),
     sub: input.sub,
     email: input.email,
     role: input.role,
@@ -685,20 +737,29 @@ function signMfaChallengeToken(input: {
 }
 
 function verifyMfaChallengeToken(token: string): {
+  jti: string;
   sub: string;
   email: string;
   role: AuthRole;
   supabaseJwt: string | null;
+  exp: number;
 } | null {
   const parsed = verifyHmacTokenPayload<{
     tokenType: "mfa_challenge";
+    jti?: string;
     sub: string;
     email: string;
     role: AuthRole;
     sealedJwt?: string;
     exp: number;
   }>(token, "mfa_challenge");
-  if (!parsed || typeof parsed.sub !== "string" || typeof parsed.email !== "string") {
+  if (
+    !parsed ||
+    typeof parsed.sub !== "string" ||
+    typeof parsed.email !== "string" ||
+    typeof parsed.jti !== "string" ||
+    !parsed.jti
+  ) {
     return null;
   }
   const supabaseJwt =
@@ -706,10 +767,12 @@ function verifyMfaChallengeToken(token: string): {
       ? decryptMfaSecret(parsed.sealedJwt, getSigningSecret())
       : null;
   return {
+    jti: parsed.jti,
     sub: parsed.sub,
     email: parsed.email,
     role: parsed.role,
     supabaseJwt,
+    exp: parsed.exp,
   };
 }
 
@@ -770,6 +833,10 @@ export function toPublicUser(
     emailVerified: user.emailVerified,
     mfaEnabled: Boolean(user.mfaEnabled),
     mfaRequiredByRole: user.role === "admin" || user.role === "staff",
+    tokenVersion:
+      typeof user.tokenVersion === "number" && user.tokenVersion > 0
+        ? user.tokenVersion
+        : 1,
     ...(memberships ? { memberships } : {}),
     createdAt: user.createdAt,
   };
@@ -2259,6 +2326,10 @@ export async function updateRegisteredAccountStatus(
     );
     if (updateError || !updated.user) return null;
 
+    if (accountStatus === "suspended" && typeof admin.auth.admin.signOut === "function") {
+      await admin.auth.admin.signOut(userId, "global").catch(() => undefined);
+    }
+
     const mapped = mapSupabaseUserToPublicAuthUser(updated.user);
     if (mapped.role === "employer" && resolvedOrgId) {
       if (cleanTargetOrgId) {
@@ -2309,6 +2380,9 @@ export async function updateRegisteredAccountStatus(
         user.organizationName = targetOrgRecord.displayName;
       }
       user.accountStatus = accountStatus;
+      if (accountStatus === "suspended") {
+        user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+      }
       updatedUser = user;
     }
   }
@@ -2504,6 +2578,9 @@ export async function resetPasswordWithCode(input: {
       if (updateErr) {
         return { ok: false, status: 500, error: "Unable to update account password." };
       }
+      if (typeof admin.auth.admin.signOut === "function") {
+        await admin.auth.admin.signOut(data.user.id, "global").catch(() => undefined);
+      }
     }
     await supabase.auth.signOut().catch(() => undefined);
     await clearRateLimit(`pwdreset:email:${email}`);
@@ -2578,6 +2655,7 @@ export async function resetPasswordWithCode(input: {
     user.resetTokenHash = null;
     user.resetExpiresAt = null;
     user.resetAttempts = 0;
+    user.tokenVersion = (user.tokenVersion ?? 1) + 1;
   }
 
   await clearRateLimit(`pwdreset:email:${email}`);
@@ -2669,8 +2747,18 @@ export async function confirmMfaEnrollment(input: {
 
   const totpCheck = verifyTotpCode({ secretBase32, code });
   if (!totpCheck.valid) {
-    await recordRateLimitFailure(`mfa:user:${session.sub}`, MAX_EMAIL_FAILURES);
-    await recordRateLimitFailure(`mfa:ip:${ipKey}`, MAX_IP_FAILURES);
+    const [uFail, iFail] = await Promise.all([
+      recordRateLimitFailure(`mfa:user:${session.sub}`, MAX_EMAIL_FAILURES),
+      recordRateLimitFailure(`mfa:ip:${ipKey}`, MAX_IP_FAILURES),
+    ]);
+    if (!uFail.allowed || !iFail.allowed) {
+      return {
+        ok: false,
+        status: 429,
+        retryAfterSeconds: Math.max(uFail.retryAfterSeconds, iFail.retryAfterSeconds),
+        error: "Too many invalid MFA verification attempts. Account temporarily locked.",
+      };
+    }
     return { ok: false, status: 400, error: "Invalid 6-digit authenticator code." };
   }
 
@@ -2766,11 +2854,11 @@ export async function verifyMfaLoginChallenge(input: {
   const ipKey = input.clientIpKey || "local";
 
   const parsedChallenge = verifyMfaChallengeToken(challengeRaw);
-  if (!parsedChallenge) {
+  if (!parsedChallenge || isMfaChallengeConsumed(parsedChallenge.jti)) {
     return {
       ok: false,
       status: 401,
-      error: "MFA sign-in session expired or invalid. Please sign in again.",
+      error: "MFA sign-in session expired, invalid, or already used. Please sign in again.",
     };
   }
 
@@ -2854,6 +2942,15 @@ export async function verifyMfaLoginChallenge(input: {
       nextHashes = recCheck.remainingHashes;
     }
 
+    const claimed = await tryClaimMfaChallenge(parsedChallenge.jti, parsedChallenge.exp);
+    if (!claimed) {
+      return {
+        ok: false,
+        status: 401,
+        error: "MFA sign-in session has already been used. Please sign in again.",
+      };
+    }
+
     await admin.auth.admin.updateUserById(parsedChallenge.sub, {
       app_metadata: {
         ...sbUser.app_metadata,
@@ -2921,6 +3018,15 @@ export async function verifyMfaLoginChallenge(input: {
     }
     usedRecoveryCode = true;
     nextHashes = recCheck.remainingHashes;
+  }
+
+  const claimed = await tryClaimMfaChallenge(parsedChallenge.jti, parsedChallenge.exp);
+  if (!claimed) {
+    return {
+      ok: false,
+      status: 401,
+      error: "MFA sign-in session has already been used. Please sign in again.",
+    };
   }
 
   if (await isDatabaseConfigured()) {
@@ -3038,6 +3144,9 @@ export async function disableMfaForAccount(input: {
     if (updateErr || !updated.user) {
       return { ok: false, status: 500, error: "Unable to disable MFA." };
     }
+    if (typeof admin.auth.admin.signOut === "function") {
+      await admin.auth.admin.signOut(session.sub, "global").catch(() => undefined);
+    }
     await clearRateLimit(`mfa:user:${session.sub}`);
     return { ok: true, user: mapSupabaseUserToPublicAuthUser(updated.user), token: null };
   }
@@ -3093,6 +3202,7 @@ export async function disableMfaForAccount(input: {
     user.mfaSecretEncrypted = null;
     user.mfaRecoveryHashes = [];
     user.mfaLastStep = null;
+    user.tokenVersion = (user.tokenVersion ?? 1) + 1;
   }
 
   await clearRateLimit(`mfa:user:${session.sub}`);
@@ -3347,6 +3457,14 @@ export async function resolveRequestSession(
         return null;
       }
       if (liveUser.accountStatus === "suspended") {
+        return null;
+      }
+      const liveTokenVersion =
+        typeof liveUser.tokenVersion === "number" && liveUser.tokenVersion > 0
+          ? liveUser.tokenVersion
+          : 1;
+      const sessionTokenVersion = verified.tv ?? 1;
+      if (sessionTokenVersion !== liveTokenVersion) {
         return null;
       }
       const attached = await attachEmployerMemberships(toPublicUser(liveUser));

@@ -18,6 +18,7 @@ import {
 } from "@/lib/database/ycs-repository";
 import {
   createPrivateSignedDownloadUrl,
+  deletePrivateDocumentBytes,
   resolveBucketForCategory,
   storePrivateDocumentBytes,
   validateUploadedDocument,
@@ -270,6 +271,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     restoreWorkspaceSnapshot(snapshot);
+    await deletePrivateDocumentBytes({
+      bucket,
+      objectKey: stored.objectKey,
+    });
     return databaseErrorResponse(error);
   }
 
@@ -322,6 +327,13 @@ export async function DELETE(request: NextRequest) {
   } catch (error) {
     restoreWorkspaceSnapshot(snapshot);
     return databaseErrorResponse(error);
+  }
+
+  if (result.target) {
+    await deletePrivateDocumentBytes({
+      bucket: result.target.bucket,
+      objectKey: result.target.objectKey,
+    });
   }
 
   return NextResponse.json({ deleted: true, id: docId });

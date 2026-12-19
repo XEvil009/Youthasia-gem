@@ -119,4 +119,22 @@ describe("Supabase PostgreSQL RLS policies, org-ID tenant isolation & compliance
       expect(fullSql).toContain(col);
     }
   });
+
+  it("remediates ambiguous RLS column references, stage-gates candidate CVs, and adds payment uniqueness + token_version in migration 20261218000100", () => {
+    const fixSql = readFileSync(
+      path.join(MIGRATIONS_DIR, "20261218000100_fix_rls_ambiguous_org_policies.sql"),
+      "utf8",
+    );
+
+    expect(fixSql).toContain("membership.organization_id = %I.organization_id");
+    expect(fixSql).toContain("membership.organization_id = ycs_organizations.id");
+    expect(fixSql).toContain("membership.organization_id = ycs_notifications.recipient_org_id");
+    expect(fixSql).toContain("ycs_applications.stage IN ('Shortlisted', 'Interview Scheduled')");
+    expect(fixSql).toContain("ycs_documents.category = 'compliance_contract'");
+    expect(fixSql).toContain("token_version");
+    expect(fixSql).toContain("ux_ycs_payment_events_paid_invoice");
+
+    expect(fixSql).not.toMatch(/m\.organization_id\s*=\s*organization_id\b/);
+    expect(fixSql).not.toMatch(/m\.organization_id\s*=\s*id\b/);
+  });
 });
