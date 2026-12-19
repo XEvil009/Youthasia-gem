@@ -19,6 +19,9 @@ describe("Security headers & incident observability", () => {
     expect(buildContentSecurityPolicy(true)).toContain("frame-ancestors 'none'");
     expect(buildContentSecurityPolicy(true)).toContain("upgrade-insecure-requests");
     expect(buildContentSecurityPolicy(true)).not.toContain("'unsafe-eval'");
+    expect(buildContentSecurityPolicy(true)).not.toContain("img-src 'self' data: blob: https:;");
+    expect(buildContentSecurityPolicy(true)).toContain("media-src 'none'");
+    expect(buildContentSecurityPolicy(true)).toContain("worker-src 'self' blob:");
 
     const devHeaders = getSecurityHeaders(false);
     const devMap = new Map(devHeaders.map((h) => [h.key, h.value]));
